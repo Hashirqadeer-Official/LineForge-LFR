@@ -13,10 +13,13 @@
   - Valid calibration is saved in NVS.
   - PID tuning is saved in NVS 2 s after the last changed parameter;
     STOP also saves pending PID changes immediately.
-  - BOOT (GPIO0), no phone needed: robot stopped -> press + release =
-    after 1 s a 5 s wiggle calibration on the line, then it follows the
-    line by itself. Running / calibrating / waiting -> press = STOP
-    (acts on the first contact; contact bounce is filtered, 30 ms).
+  - BOOT (GPIO0), no phone needed:
+      press 1 = manual calibration (WHITE LED: 2 s still on white, then
+                5 s sweep over the line by hand) -> GREEN ok / RED failed
+      press 2 = (only after GREEN) start after 1 s, with the PID and speed
+                saved in NVS from the app
+      press 3 = STOP (any time: running, calibrating or about to start;
+                acts on the first contact, contact bounce filtered 30 ms)
     App calibration: send [8, 1..3].
   - Recalibration stops the motors and requires a fresh START command.
   - START/STOP emit checksummed status replies so the
@@ -30,8 +33,8 @@
       [8,1] Recalibrate manually: 2 s still on white + 5 s hand sweep
       [8,2] Auto calibrate: spin in place on the line
       [8,3] Auto calibrate: wiggle left/right over the line
-            (BOOT button, no phone needed: press = 5 s wiggle calibration, then
-             follow the line; press again = STOP)
+            (BOOT button, no phone needed: press = manual calibration,
+             press after GREEN = start, press again = STOP)
     [9,0] Read back PID and status: reply = 9 bytes:
       [0xD0, kpVal, kpDiv, kiVal, kiDiv, kdVal, kdDiv, flags, checksum]
       flags bit 0=calibration OK, bit 1=running, bit 2=calibrating
@@ -129,7 +132,6 @@ const uint32_t WIGGLE_HALF_MS = 400;   // one left or right swing
 const uint32_t PID_SAVE_DELAY_MS = 2000;
 const uint32_t CONTROL_PERIOD_US = 5000;
 const uint32_t BOOT_START_DELAY_MS = 1000;  // time to take the hand away after pressing BOOT
-const uint32_t BOOT_CAL_MS = 5000;          // BOOT run: wiggle calibration length
 const uint32_t BOOT_DEBOUNCE_MS = 30;       // BOOT contact bounce filter
 const uint32_t TELEMETRY_PERIOD_MS = 125; // 8Hz, 19-byte packet, ~152B/s
 const uint32_t TELEMETRY_LEASE_MS = 4000; // off after app stops refreshing
@@ -392,9 +394,9 @@ bool calibrationPending = false;
 // App-started calibration must stop if its BLE link vanishes. A calibration
 // started from BOOT is intentionally allowed to run with no phone present.
 bool calibrationRequiresBle = false;
-bool bootCalibration = false;        // this calibration was started by BOOT (5 s wiggle)
-bool startAfterCalibration = false;  // BOOT run: start following when calibration ends
-uint32_t bootCalibrateAtMs = 0;      // BOOT run waiting to begin (0 = none)
+bool bootCalibration = false;        // this calibration was started by BOOT (manual)
+bool bootReady = false;              // BOOT calibration OK: the next BOOT press starts
+uint32_t bootStartAtMs = 0;          // BOOT run starts at this time (0 = none)
 bool bootSwallowPress = false;       // ignore BOOT until released (it just stopped calibration)
 const uint8_t CAL_MANUAL = 1, CAL_SPIN = 2, CAL_WIGGLE = 3;
 uint8_t pendingCalMode = CAL_MANUAL;
@@ -1438,7 +1440,7 @@ bool performCalibration(uint8_t mode) {
   } else {
     for (int s = 0; s < 8; ++s) newWhite[s] = 4095;
     const int pwm = autoCalSpeed * 255 / 100;
-    uint32_t durationMs = bootCalibration ? BOOT_CAL_MS : (uint32_t)autoCalSeconds * 1000U;
+    uint32_t durationMs = (uint32_t)autoCalSeconds * 1000U;
     if (mode == CAL_WIGGLE) {
       // Whole left-right cycles only, so the robot ends back where it started.
       uint32_t cycles = (durationMs + WIGGLE_HALF_MS) / (2U * WIGGLE_HALF_MS);
@@ -1516,7 +1518,8 @@ bool performCalibration(uint8_t mode) {
     showLED(40, 0, 0);  // RED: calibration failed
     Serial.println("Calibration FAILED");
     BT.write(CAL_FAILURE);
-    if ((ruleFlags & RULE_KEEP_OLD_CAL) && loadCalibration()) {
+    // BOOT calibration: simply RED and no run (no fallback to the saved one).
+    if (!bootCalibration && (ruleFlags & RULE_KEEP_OLD_CAL) && loadCalibration()) {
       calOk = true;     // keep driving on the calibration saved in NVS
       showLED(0, 40, 0);
       Serial.println("Using the previous calibration saved in NVS");
@@ -1535,25 +1538,22 @@ bool performCalibration(uint8_t mode) {
 
 // The app took control (STOP, START or calibrate): forget a pending BOOT run.
 void cancelBootRun() {
-  if (bootCalibrateAtMs != 0) {
-    Serial.println("BOOT run cancelled by the app");
-    // Leave the orange "about to calibrate" colour: show the calibration state again.
-    if (calOk) showLED(0, 40, 0);
-    else showLED(40, 15, 0);
-  }
-  bootCalibrateAtMs = 0;
-  startAfterCalibration = false;
+  if (bootStartAtMs != 0) Serial.println("BOOT start cancelled by the app");
+  bootStartAtMs = 0;
+  bootReady = false;
   bootCalibration = false;
 }
 
 // BOOT button = phone-free plan B (do not hold BOOT through reset/power-up:
 // that enters flash download mode).
-//   Robot stopped : press + release -> after 1 s, 5 s wiggle calibration on
-//                   the line, then it follows the line with the saved PID.
-//                   If calibration fails it uses the saved calibration (if
-//                   "keep previous calibration" is on), otherwise it stays off.
-//   Running, calibrating or waiting to start: press -> STOP at once.
-// Such a run does not need the app heartbeat; the app STOP still works.
+//   press 1 (stopped)     : manual calibration, WHITE LED (2 s still on
+//                           white, then 5 s sweep over the line by hand).
+//                           GREEN = OK, RED = failed (no run).
+//   press 2 (after GREEN) : start following the line after 1 s, with the
+//                           PID and speed saved in NVS from the app.
+//   press (running, calibrating or about to start): STOP at once.
+// After a STOP the next press calibrates again. Such a run does not need
+// the app heartbeat; the app STOP still works.
 //
 // Contact bounce (the button switching on/off for a few ms) is handled so
 // that one press is always exactly one action:
@@ -1574,15 +1574,16 @@ void checkBootButton() {
   if (raw != rawPrev) { rawPrev = raw; rawSinceMs = now; }
   const bool rawStable = (uint32_t)(now - rawSinceMs) >= BOOT_DEBOUNCE_MS;
 
-  const bool busy = robotOn || calibrating || calibrationPending || bootCalibrateAtMs != 0 ||
+  const bool busy = robotOn || calibrating || calibrationPending || bootStartAtMs != 0 ||
                     straightTestEndMs != 0;
   if (raw && busy && !bootSwallowPress) {
-    bootCalibrateAtMs = 0;
-    startAfterCalibration = false;
+    bootStartAtMs = 0;
+    bootReady = false;
     bootCalibration = false;
     if (calibrationPending && !calibrating) calibrationPending = false;
     stopRobot();                         // immediate stop (calibration aborts itself)
-    showLED(40, 0, 0);
+    if (calOk) showLED(0, 40, 0);        // stopped: show the calibration state again
+    else showLED(40, 15, 0);             // (RED is only for a failed calibration)
     Serial.println("BOOT: STOP");
     sendStatusFrame();
     bootSwallowPress = true;             // ignore the rest of this press
@@ -1606,19 +1607,28 @@ void checkBootButton() {
       armed = true;                      // idle here (a busy press is swallowed above)
     } else if (armed) {
       armed = false;
-      bootCalibrateAtMs = now + BOOT_START_DELAY_MS;
-      if (bootCalibrateAtMs == 0) bootCalibrateAtMs = 1;
-      showLED(40, 20, 0);                // ORANGE: about to calibrate
-      Serial.println("BOOT: calibrating in 1 s, then following the line (press BOOT to stop)");
+      if (bootReady && calOk) {
+        // press 2: start after 1 s (time to take the hand away)
+        bootReady = false;
+        bootStartAtMs = now + BOOT_START_DELAY_MS;
+        if (bootStartAtMs == 0) bootStartAtMs = 1;
+        Serial.println("BOOT: starting in 1 s (press BOOT to stop)");
+      } else {
+        // press 1: manual calibration (LED white inside performCalibration)
+        bootReady = false;
+        pendingCalMode = CAL_MANUAL;
+        calibrationRequiresBle = false;
+        bootCalibration = true;
+        calibrationPending = true;
+        Serial.println("BOOT: manual calibration: 2 s on WHITE, then sweep over the line for 5 s");
+      }
     }
   }
-  if (bootCalibrateAtMs != 0 && (int32_t)(millis() - bootCalibrateAtMs) >= 0) {
-    bootCalibrateAtMs = 0;
-    pendingCalMode = CAL_WIGGLE;
-    calibrationRequiresBle = false;
-    bootCalibration = true;
-    startAfterCalibration = true;
-    calibrationPending = true;
+  if (bootStartAtMs != 0 && (int32_t)(now - bootStartAtMs) >= 0) {
+    bootStartAtMs = 0;
+    if (startRobot(true)) Serial.println("BOOT run: following the line (press BOOT to stop)");
+    else Serial.println("BOOT run: not started (not calibrated)");
+    sendStatusFrame();
   }
 }
 
@@ -2372,24 +2382,20 @@ void loop() {
   }
 
   if (calibrationPending) {
-    performCalibration(pendingCalMode);
-    // Deliberately remain stopped, even when WAIT_FOR_APP is false,
-    // unless this was a BOOT run (phone-free plan B).
+    const bool wasBootCal = bootCalibration;
+    const bool calGood = performCalibration(pendingCalMode);
+    // Always remain stopped after a calibration: START (app) or a second
+    // BOOT press starts the run.
     stopRobot();
     // BOOT held right now (it cancelled the calibration, or was pressed just as
     // it ended): treat it as STOP and ignore it until released.
     const bool bootHeld = digitalRead(USER_BOOT_GPIO) == LOW;
     if (bootHeld) bootSwallowPress = true;
-    const bool bootRun = startAfterCalibration;
-    startAfterCalibration = false;
     bootCalibration = false;
-    if (bootRun) {
-      if (!calibrationAbort && !bootHeld && startRobot(true)) {
-        Serial.println("BOOT run: following the line (press BOOT to stop)");
-      } else {
-        showLED(40, 0, 0);
-        Serial.println((calibrationAbort || bootHeld) ? "BOOT run cancelled" : "BOOT run: no valid calibration, not started");
-      }
+    if (wasBootCal) {
+      bootReady = calGood && !bootHeld;
+      Serial.println(bootReady ? "BOOT: calibration OK (GREEN). Put the robot on the line and press BOOT to start"
+                               : "BOOT: no run (press BOOT to calibrate again)");
       sendStatusFrame();
     }
     return;

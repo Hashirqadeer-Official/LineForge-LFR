@@ -676,12 +676,13 @@ public final class MainActivity extends Activity {
         LinearLayout planB = card();
         planB.addView(cardHeader("Plan B: no phone", "BOOT button on the ESP32"));
         planB.addView(gap(6));
-        planB.addView(help("1. Put the robot on the line (centered).\n"
-                + "2. Press and release BOOT. LED orange → after 1 s it wiggles left/right for 5 s to calibrate.\n"
-                + "3. Then it follows the line by itself with the PID, speed and rules saved on the robot.\n"
-                + "Press BOOT again at any time = STOP. The app is not needed, but if it is connected its STOP "
-                + "works too. If calibration fails it uses the saved calibration (when \"keep previous "
-                + "calibration\" is ON), otherwise the LED turns red and it does not start.\n"
+        planB.addView(help("1. Press BOOT: manual calibration, LED white. Hold the sensors still on WHITE for "
+                + "2 s, then slide the robot across the black line by hand for 5 s.\n"
+                + "2. LED green = calibrated. LED red = failed: it will not run, press BOOT to try again.\n"
+                + "3. Put the robot on the line and press BOOT again: after 1 s it follows the line with the "
+                + "PID, speed and rules saved on the robot from this app.\n"
+                + "Press BOOT at any time = STOP; the next press calibrates again. The app is not needed, "
+                + "but if it is connected its STOP works too.\n"
                 + "Do not hold BOOT while switching on or pressing RESET (that is the upload mode)."));
         content.addView(planB, full());
 

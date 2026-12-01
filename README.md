@@ -22,7 +22,7 @@ The phone talks to the ESP32-S3's **built-in Bluetooth Low Energy** using the No
 - **When the line ends:** U-turn (default), stop, next route step, or off.
 - **White line on black floor:** normal, auto-detect or always inverted.
 - **Live rule status:** what the robot is doing now and why, also written to the Log.
-- **Plan B without a phone:** the BOOT button calibrates and starts the robot, and stops it.
+- **Plan B without a phone:** BOOT press 1 = manual calibration, press 2 = start, press 3 = stop.
 
 ## Build and install
 
@@ -45,14 +45,15 @@ Download the APK from **Releases**. The workflow builds debug-signed APKs, so An
 
 ## Plan B: running without the phone
 
-1. Put the robot on the line, centred.
-2. Press and release **BOOT**. The LED turns orange, and after 1 s the robot wiggles left and right for 5 s to calibrate.
-3. It then follows the line by itself, using the PID, speed and rules saved on the robot.
+1. **Press 1, calibrate:** press and release **BOOT**. The LED turns white. Hold the sensors still over WHITE for 2 s, then slide the robot by hand across the black line for 5 s so every sensor crosses it.
+2. The LED turns **green** (calibrated) or **red** (failed; press BOOT to try again). A failed BOOT calibration never runs.
+3. **Press 2, start:** put the robot on the line and press BOOT again. After 1 s it follows the line using the PID, speed and rules saved on the robot from the app.
+4. **Press 3, stop:** press BOOT at any time to stop (also during the calibration or the 1 s wait). After a stop, the next press calibrates again.
 
-**Press BOOT again at any time to stop.** This works during the countdown, the calibration and the run. The stop acts on the first contact; button bounce is filtered, so one press is always exactly one action.
+The stop acts on the first contact; button bounce is filtered, so one press is always exactly one action.
 
-- **No app needed:** a BOOT run doesn't require the app's heartbeat. If the app is connected, its STOP or START cancels a waiting BOOT run.
-- **If calibration fails:** the robot uses the saved calibration when "keep previous calibration" is on. Otherwise the LED turns red and it doesn't start.
+- **No app needed:** a BOOT run doesn't require the app's heartbeat. If the app is connected, its STOP, START or calibrate cancels a waiting BOOT start (then press 1 calibrates again).
+- **If calibration fails:** the LED turns red and the robot doesn't start. ("Keep previous calibration" applies only to calibrations started from the app.)
 - **Don't hold BOOT** while switching on or pressing RESET; that enters upload mode.
 
 ## Hardware and pins
@@ -80,9 +81,9 @@ Download the APK from **Releases**. The workflow builds debug-signed APKs, so An
 | Colour | Meaning |
 |---|---|
 | Green | Calibrated |
-| Orange | Not calibrated yet, or a BOOT run is about to start |
+| Orange | Not calibrated yet |
 | White | Calibrating |
-| Red | Calibration failed, or stopped from BOOT |
+| Red | Calibration failed |
 
 ## BLE protocol
 
