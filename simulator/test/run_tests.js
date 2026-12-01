@@ -1,0 +1,174 @@
+// LineForge LFR simulator tests. Run from the repository root:
+//   node simulator/test/run_tests.js
+// 1. The ported constants still match the firmware (.ino) file.
+// 2. Driving scenarios on the built-in tracks behave as expected.
+'use strict';
+const fs = require('fs');
+const path = require('path');
+
+const root = path.join(__dirname, '..');
+for (const f of ['firmware', 'tracks', 'world', 'settings']) require(path.join(root, 'js', f + '.js'));
+const F = globalThis.LFRFirmware, T = globalThis.LFRTracks, W = globalThis.LFRWorld, S = globalThis.LFRSettings;
+
+// Repeatable sensor noise.
+let seed = 12345;
+Math.random = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (seed + 1) / 0x80000001; };
+
+let pass = 0, fail = 0;
+function check(name, cond, detail) {
+  if (cond) { pass++; console.log('PASS ' + name); }
+  else { fail++; console.log('FAIL ' + name + (detail ? '  -> ' + detail : '')); }
+}
+
+// ------------------------------------------------------------ 1. firmware drift
+const ino = fs.readFileSync(path.join(root, '..', 'ESP32S3_LFR_BT_NVS_LineForge_v2',
+  'ESP32S3_LFR_BT_NVS_LineForge_v2.ino'), 'utf8');
+{
+  const block = ino.slice(ino.indexOf('PARAM_DEFS[PARAM_COUNT + 1] = {'), ino.indexOf('};', ino.indexOf('PARAM_DEFS[PARAM_COUNT + 1] = {')));
+  const defs = [...block.matchAll(/\{\s*(\d+),\s*(\d+),\s*(\d+)\s*\}/g)].map(m => [+m[1], +m[2], +m[3]]);
+  check('PARAM_DEFS match the firmware (' + defs.length + ' entries)',
+    JSON.stringify(defs) === JSON.stringify(F.PARAM_DEFS));
+  const pc = +(/const uint8_t PARAM_COUNT = (\d+);/.exec(ino) || [])[1];
+  check('PARAM_COUNT matches the firmware', pc === F.PARAM_COUNT, pc + ' vs ' + F.PARAM_COUNT);
+  const consts = {
+    START_PULSE_MS: 180, CONTROL_PERIOD_US: 5000, JUNCTION_TIMEOUT_MS: 1500, REVERSE_MS: 250,
+    TURN_LEAVE_MIN_MS: 80, UTURN_LEAVE_MIN_MS: 300, JUNCTION_IR_EARLY_MS: 150, IR_TURN_FAILSAFE_MS: 5000,
+  };
+  for (const [k, v] of Object.entries(consts)) {
+    const m = new RegExp('const uint32_t ' + k + ' = (\\d+)').exec(ino);
+    check('constant ' + k + ' = ' + v, m && +m[1] === v, m ? m[1] : 'not found');
+  }
+  const floats = { CENTERED_ERROR: 1.5, CURVE_DEAD_BAND: 0.5, CURVE_FULL_ERROR: 2.5, CURVE_SLOW_RATE: 8.0,
+    CURVE_RECOVER_RATE: 1.6, CURVE_MAX_DT: 0.05, RAMP_START: 0.5 };
+  for (const [k, v] of Object.entries(floats)) {
+    const m = new RegExp('const float ' + k + ' = ([\\d.]+)f').exec(ino);
+    check('constant ' + k + ' = ' + v, m && +m[1] === v, m ? m[1] : 'not found');
+  }
+  check('D filter time constants 0 / 8 / 20 ms', /D_FILTER_TAU\[3\] = \{0\.0f, 0\.008f, 0\.020f\}/.test(ino));
+  check('linePosition uses the 250 noise floor', /if \(v\[s\] > 250\)/.test(ino));
+  check('start uses the saved line colour', /lineInverted = params\[P_INVERT_MODE\] == 2;/.test(ino));
+  check('junction rule in the firmware (setting 28, route OFF)',
+    /bool junctionRuleOn\(\)/.test(ino) && /else junctionRuleTurn\(jDoneType, jDoneStraight\);/.test(ino) &&
+    /if \(\(ruleFlags & RULE_ROUTE\) \|\| junctionRuleOn\(\)\) \{/.test(ino));
+  check('route wait steps and extra LEDs removed from the firmware',
+    !/ACT_WAIT_BLUE|ACT_WAIT_GREEN|RS_WAIT|waterLed|rescueLed/.test(ino));
+  check('side IR flipped for a white line (updateIR)',
+    /seesLineL = \(digitalRead\(IR_LEFT\) == IR_BLACK\) != lineInverted;/.test(ino) &&
+    /seesLineR = \(digitalRead\(IR_RIGHT\) == IR_BLACK\) != lineInverted;/.test(ino));
+}
+
+// ------------------------------------------------------------ 2. scenarios
+function run(trackId, mod, secs, start) {
+  const track = T.builtIn.find(t => t.id === trackId).make();
+  const w = new W.World(track, {}, F.Firmware);
+  if (start) w.reset(start);
+  const st = S.defaults();
+  if (mod) mod(st);
+  S.apply(w.fw, st);
+  w.events = [];
+  w.onLog = line => w.events.push(line.replace(/^[\d.]+ s {2}/, ''));
+  w.start();
+  for (let i = 0; i < secs * 1000 && w.fw.robotOn; i++) w.step();
+  return w;
+}
+const P = F.P;
+
+{
+  const w = run('oval', null, 60);
+  check('oval: keeps following for 60 s', w.fw.robotOn);
+  check('oval: at least one lap', w.laps.length >= 1, 'laps ' + w.laps.length);
+  check('oval: never off track', w.offTrack === 0, 'off ' + w.offTrack);
+}
+{
+  // Default "line gone for" 50 ms: the 60 mm gap of the sample map is seen as a dead end.
+  const w = run('sample', null, 6);
+  check('sample map, line gone 50 ms: U-turn at the 60 mm gap (known risk)',
+    w.events.some(e => e === 'Line ended: U-turn'), w.events.join(' | '));
+}
+{
+  // Competition set-up: route ON (cross = Straight, T = Left), line gone 500 ms, side IR off for sharp turns.
+  const w = run('sample', st => {
+    st.route = true;
+    st.params[P.DEAD_END_CONFIRM] = 50;
+    st.params[P.SHARP_USE_IR] = 0;
+  }, 90);
+  const steps = w.events.filter(e => e.startsWith('Route step'));
+  check('sample map, route: first lap completed', w.laps.length >= 1, 'laps ' + w.laps.length);
+  check('sample map, route: no off-track', w.offTrack === 0, 'off ' + w.offTrack);
+  check('sample map, route: cross -> Straight, then T -> Left',
+    steps.length >= 2 && / action 3$/.test(steps[0]) && / action 1$/.test(steps[1]), steps.join(' | '));
+  check('sample map, route: gap crossed (no U-turn)', !w.events.includes('Line ended: U-turn'));
+}
+{
+  // Same, with both side-IR options ON (white line: the IR follows the line colour).
+  const w = run('sample', st => {
+    st.route = true;
+    st.params[P.DEAD_END_CONFIRM] = 50;
+    st.params[P.SHARP_USE_IR] = 1;
+    st.params[P.JUNCTION_USE_IR] = 1;
+  }, 90);
+  const steps = w.events.filter(e => e.startsWith('Route step'));
+  check('sample map, route + side IR on: lap completed, no off-track',
+    w.laps.length >= 1 && w.offTrack === 0, 'laps ' + w.laps.length + ' off ' + w.offTrack);
+  check('sample map, route + side IR on: cross -> Straight, T -> Left',
+    steps.length >= 2 && / action 3$/.test(steps[0]) && / action 1$/.test(steps[1]), steps.join(' | '));
+}
+{
+  // Route OFF, side IR ON, two laps: no wrong-way spin at the gap (the old white-line IR problem).
+  const w = run('sample', st => { st.params[P.DEAD_END_CONFIRM] = 50; st.params[P.SHARP_USE_IR] = 1; }, 135);
+  const gapSpins = w.events.filter(e => /Sharp turn: pivoting/.test(e)).length;
+  check('sample map, side IR on, 2 laps: still following, no off-track', w.fw.robotOn && w.offTrack === 0 && w.laps.length >= 2,
+    'laps ' + w.laps.length + ' off ' + w.offTrack + ' running ' + w.fw.robotOn);
+  check('side IR on white line: IR counts only real line crossings (not every floor change)',
+    w.fw.counters.irLeft > 0 && w.fw.counters.irLeft < 60 && w.fw.counters.irRight < 60,
+    'IR-L ' + w.fw.counters.irLeft + ' IR-R ' + w.fw.counters.irRight + ', spins ' + gapSpins);
+}
+{
+  // IR reading itself: over the white line = active, over the black floor = not active.
+  const track = T.builtIn.find(t => t.id === 'oval').make();
+  const w = new W.World(track, {}, F.Firmware);
+  const st = S.defaults(); S.apply(w.fw, st);
+  w.start();
+  for (let i = 0; i < 300; i++) w.step();
+  const floorL = w.fw.irLeftActive, floorR = w.fw.irRightActive;
+  check('white line: side IR over the black floor reads "no line"', !floorL && !floorR, floorL + ' ' + floorR);
+}
+{
+  // Junction rule. Test piece, start after the gap: 90 degree corner (turned by
+  // itself), then a T at the top (left arm 900 mm, right arm 400 mm).
+  const startAfterGap = { x: 1300, y: 1300, h: 0 };
+  const rule = (pref, route) => run('test', st => {
+    st.params[P.DEAD_END_CONFIRM] = 50;
+    st.params[P.JUNCTION_PREFER] = pref;
+    if (route) { st.route = true; st.steps = [{ a: F.ACT_LEFT, s: 0 }]; }
+  }, 16, startAfterGap);
+  const right = rule(2), left = rule(1), routeWins = rule(2, true);
+  check('junction rule "always right": turns right at the T',
+    right.events.includes('Junction rule: right') && right.x > 2500 && right.y < 450,
+    'x ' + Math.round(right.x) + ' y ' + Math.round(right.y) + ' | ' + right.events.filter(e => /Junction|rule/.test(e)).join(' | '));
+  check('junction rule "always left": turns left at the T',
+    left.events.includes('Junction rule: left') && left.x < 2300 && left.y < 450,
+    'x ' + Math.round(left.x) + ' y ' + Math.round(left.y));
+  check('junction rule: the corner before the T uses no rule (turned by itself)',
+    !right.events.slice(0, right.events.indexOf('Junction rule: right')).some(e => /Junction rule/.test(e)));
+  check('route ON wins over the junction rule (step Left although rule = right)',
+    routeWins.events.some(e => /^Route step 1\/1: action 1$/.test(e)) && !routeWins.events.some(e => /Junction rule/.test(e)) && routeWins.x < 2300,
+    'x ' + Math.round(routeWins.x) + ' | ' + routeWins.events.filter(e => /Route|rule/.test(e)).join(' | '));
+  const off = rule(0);
+  check('junction rule Off: no rule used (unchanged behaviour)', !off.events.some(e => /Junction rule/.test(e)));
+}
+{
+  const w = run('test', st => { st.params[P.DEAD_END_CONFIRM] = 50; }, 12);
+  check('test piece: cross recognised', w.events.includes('Junction: cross (+)'), w.events.join(' | '));
+  check('test piece: goes straight over the cross and the gap', w.x > 1300 || w.y < 1200,
+    'x ' + Math.round(w.x) + ' y ' + Math.round(w.y));
+}
+{
+  // Sensor model: the robot sees a white line as dark only after inversion.
+  const w = run('oval', null, 1);
+  const cal = w.fw.lastProcessed;
+  check('white line: centre sensors read high after inversion', Math.max(cal[3], cal[4]) > 500, cal.join(','));
+}
+
+console.log('\n' + pass + ' passed, ' + fail + ' failed');
+process.exit(fail ? 1 : 0);

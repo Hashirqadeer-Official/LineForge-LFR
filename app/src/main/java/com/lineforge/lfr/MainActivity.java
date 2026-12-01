@@ -107,10 +107,12 @@ public final class MainActivity extends Activity {
     private static final String[] JUNCTION_NAMES = {"none", "left corner", "right corner",
             "left T (left + straight)", "right T (right + straight)", "T junction", "cross (+)", "box / stop zone"};
     // Route actions shared with the firmware (command 21: action << 4 | seconds).
+    // Step actions sent with command 21 (5 and 6 were the removed wait steps).
     private static final int ACT_LEFT = 1, ACT_RIGHT = 2, ACT_STRAIGHT = 3, ACT_UTURN = 4,
-            ACT_WAIT_BLUE = 5, ACT_WAIT_GREEN = 6, ACT_FINISH = 7;
+            ACT_FINISH = 7;
+    private static final int[] STEP_ACTIONS = {ACT_LEFT, ACT_RIGHT, ACT_STRAIGHT, ACT_UTURN, ACT_FINISH};
     private static final String[] ACTION_NAMES = {"", "Turn left", "Turn right", "Go straight",
-            "U-turn", "Wait + blue LED (water)", "Wait + green LED (rescue)", "Finish (stop)"};
+            "U-turn", "", "", "Finish (stop)"};
     private static final int MAX_ROUTE_STEPS = 32;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -178,8 +180,7 @@ public final class MainActivity extends Activity {
     private boolean restorePending = false;
     // Competition route
     private Toggle routeSwitch;
-    private Segmented pathSeg;
-    private Stepper waitReservoirStep, waitBuildingStep, turnDelayStep;
+    private Stepper turnDelayStep;
     private LinearLayout routeListView;
     private TextView routeSummary;
     private final ArrayList<int[]> routeSteps = new ArrayList<>();   // {action, seconds}
@@ -992,7 +993,7 @@ public final class MainActivity extends Activity {
             "Turning LEFT (junction step or corner)",
             "Turning RIGHT (junction step, corner or U-turn)",
             "Crossing a junction (driving straight to see what it is)",
-            "Route: waiting in a box",
+            "(unused)",
             "Following the line (PID)",
             "Line disappeared: driving straight to check if it ended"};
 
@@ -1234,6 +1235,19 @@ public final class MainActivity extends Activity {
         content.addView(dead, full());
         content.addView(gap(12));
 
+        // Junction rule (setting 28): always left / right at junctions, route OFF.
+        LinearLayout jr = card();
+        jr.addView(cardHeader("At junctions", "when Competition route is OFF"));
+        jr.addView(gap(6));
+        jr.addView(help("Pick which way the robot always goes at a junction (T, left T, right T, cross). "
+                + "If that side has no path it goes straight, and if there is no straight path either it takes "
+                + "the other side. Corners and curves are followed as usual. Off = no junction rule. "
+                + "Turn Competition route ON to use programmed steps instead (the route wins)."));
+        jr.addView(gap(10));
+        jr.addView(paramSeg(P_JUNCTION_PREFER, new String[]{"Off", "Always left", "Always right"}).view, full());
+        content.addView(jr, full());
+        content.addView(gap(12));
+
         content.addView(buildRouteCard(flags), full());
         return content;
     }
@@ -1242,44 +1256,16 @@ public final class MainActivity extends Activity {
 
     private LinearLayout buildRouteCard(int flags) {
         LinearLayout c = card();
-        routeSwitch = optionSwitch("Competition route", "Fire Rescue: follow the programmed steps",
+        routeSwitch = optionSwitch("Competition route", "Follow the programmed steps at junctions",
                 (flags & RULE_ROUTE) != 0, c);
         c.addView(gap(10));
         c.addView(help("Steps are used ONLY at junctions: T, left T (left + straight), right T (right + straight) "
-                + "and cross, plus boxes (for the waits). 90° corners and curves are turned by themselves and "
-                + "never use a step. When the line ends: see the card above. "
-                + "Start the robot inside the Start box. If Sharp turn recovery is ON it also helps on sharp "
-                + "curves that are not junctions."));
+                + "and cross (and a box, if the track has one). 90° corners and curves are turned by themselves "
+                + "and never use a step. With \"Side IR must also see a side path\" ON (Advanced route settings), "
+                + "a side path next to a straight line only counts when that side's IR saw it, so curves never "
+                + "use a step. When the line ends: see the card above. If Sharp turn recovery is ON it also "
+                + "helps on sharp curves that are not junctions."));
         c.addView(gap(16));
-
-        c.addView(txt("Quick setup from the map", 14, TEXT, true));
-        c.addView(gap(4));
-        c.addView(help("After the reservoir, pick the turn that is NOT blocked:"));
-        c.addView(gap(8));
-        pathSeg = new Segmented(new String[]{"1st right turn", "2nd right turn"},
-                preferences.getInt("route_path", 0), i -> preferences.edit().putInt("route_path", i).apply());
-        c.addView(pathSeg.view, full());
-        c.addView(gap(14));
-        waitReservoirStep = new Stepper("Wait at water reservoir", "Blue LED turns on", 1, 15,
-                preferences.getInt("wait_reservoir", 3), "s", BLUE, false);
-        waitReservoirStep.onCommit = v -> preferences.edit().putInt("wait_reservoir", v).apply();
-        c.addView(waitReservoirStep.view, full());
-        c.addView(gap(12));
-        waitBuildingStep = new Stepper("Wait at building on fire", "Green LED turns on", 1, 15,
-                preferences.getInt("wait_building", 5), "s", GREEN, false);
-        waitBuildingStep.onCommit = v -> preferences.edit().putInt("wait_building", v).apply();
-        c.addView(waitBuildingStep.view, full());
-        c.addView(gap(12));
-        Button create = button("Create route from map", PANEL_ALT, TEXT);
-        create.setOnClickListener(v -> {
-            blurInputs();
-            buildMapRoute(pathSeg.selected() == 1, waitReservoirStep.get(), waitBuildingStep.get());
-            saveRouteLocal();
-            renderRoute();
-            showToast("Route created: " + routeSteps.size() + " steps. Check it, then send it.");
-        });
-        c.addView(create, new LinearLayout.LayoutParams(-1, dp(48)));
-        c.addView(gap(18));
 
         LinearLayout head = row();
         head.addView(txt("Route steps", 14, TEXT, true), weighted());
@@ -1356,59 +1342,16 @@ public final class MainActivity extends Activity {
         routeNotes.add(note);
     }
 
-    /**
-     * Fire Rescue map (Figure 1): start in the Start box heading right.
-     * Outbound: reservoir (left branch) -> main line -> down the unblocked link ->
-     * left along the lower grid -> curve around the fire -> up the right side ->
-     * building. Return: the same path back (rulebook), mirrored.
-     */
-    private void buildMapRoute(boolean secondRight, int waitReservoir, int waitBuilding) {
-        routeSteps.clear();
-        routeNotes.clear();
-        addStep(ACT_LEFT, 0, "Water reservoir branch (on the left)");
-        addStep(ACT_WAIT_BLUE, waitReservoir, "Reservoir box: wait, blue LED on");
-        addStep(ACT_UTURN, 0, "Turn around, back down to the main line");
-        addStep(ACT_LEFT, 0, "Main line: turn toward the building");
-        if (!secondRight) {
-            addStep(ACT_RIGHT, 0, "1st right turn: down the 1st link");
-            addStep(ACT_RIGHT, 0, "Lower grid: turn right toward the curve");
-        } else {
-            addStep(ACT_STRAIGHT, 0, "Pass the 1st link (blocked)");
-            addStep(ACT_RIGHT, 0, "2nd right turn: down the 2nd link");
-            addStep(ACT_RIGHT, 0, "Lower grid: turn right toward the curve");
-            addStep(ACT_STRAIGHT, 0, "Cross the 1st link");
-        }
-        addStep(ACT_STRAIGHT, 0, "Last grid junction: straight onto the curve");
-        addStep(ACT_LEFT, 0, "Right side: branch to the building (on the left)");
-        addStep(ACT_WAIT_GREEN, waitBuilding, "Building on fire: wait, green LED on");
-        addStep(ACT_UTURN, 0, "Turn around, same path back");
-        addStep(ACT_RIGHT, 0, "Right side: turn down toward the curve");
-        addStep(ACT_STRAIGHT, 0, "First grid junction after the curve: straight");
-        if (!secondRight) {
-            addStep(ACT_LEFT, 0, "1st link: turn up");
-            addStep(ACT_LEFT, 0, "Main line: turn toward Start");
-        } else {
-            addStep(ACT_STRAIGHT, 0, "Cross the 1st link");
-            addStep(ACT_LEFT, 0, "2nd link: turn up");
-            addStep(ACT_LEFT, 0, "Main line: turn toward Start");
-            addStep(ACT_STRAIGHT, 0, "Pass the 1st link");
-        }
-        addStep(ACT_STRAIGHT, 0, "Pass the reservoir branch");
-        addStep(ACT_FINISH, 0, "Start/End box: finish");
-    }
-
     private static String actionLabel(int action, int seconds) {
-        String name = action >= 1 && action <= 7 ? ACTION_NAMES[action] : "?";
-        if (action == ACT_WAIT_BLUE || action == ACT_WAIT_GREEN)
-            name = "Wait " + seconds + " s + " + (action == ACT_WAIT_BLUE ? "blue LED" : "green LED");
-        return name;
+        String name = action >= 1 && action <= 7 ? ACTION_NAMES[action] : "";
+        return name.isEmpty() ? "?" : name;
     }
 
     private void renderRoute() {
         if (routeListView == null) return;
         routeListView.removeAllViews();
         if (routeSteps.isEmpty()) {
-            routeListView.addView(help("No steps yet. Tap Create route from map, or Add step."));
+            routeListView.addView(help("No steps yet. Tap Add step."));
         }
         for (int i = 0; i < routeSteps.size(); i++) {
             final int index = i;
@@ -1418,8 +1361,7 @@ public final class MainActivity extends Activity {
             item.setBackground(rounded(BG, 12, BORDER));
             TextView num = txt(String.valueOf(i + 1), 12, BG, true);
             num.setGravity(Gravity.CENTER);
-            int color = st[0] == ACT_WAIT_BLUE ? BLUE : st[0] == ACT_WAIT_GREEN ? GREEN
-                    : st[0] == ACT_FINISH ? RED : st[0] == ACT_UTURN ? ORANGE : MINT;
+            int color = st[0] == ACT_FINISH ? RED : st[0] == ACT_UTURN ? ORANGE : MINT;
             num.setBackground(rounded(color, 100, 0));
             item.addView(num, new LinearLayout.LayoutParams(dp(26), dp(26)));
             LinearLayout texts = col();
@@ -1474,36 +1416,13 @@ public final class MainActivity extends Activity {
             showToast("A route can have at most " + MAX_ROUTE_STEPS + " steps");
             return;
         }
-        String[] items = new String[7];
-        System.arraycopy(ACTION_NAMES, 1, items, 0, 7);
+        String[] items = new String[STEP_ACTIONS.length];
+        for (int i = 0; i < items.length; i++) items[i] = ACTION_NAMES[STEP_ACTIONS[i]];
         new AlertDialog.Builder(this)
                 .setTitle(index < 0 ? "Add step" : "Step " + (index + 1))
-                .setItems(items, (d, which) -> {
-                    int action = which + 1;
-                    if (action == ACT_WAIT_BLUE || action == ACT_WAIT_GREEN) askWaitSeconds(index, action);
-                    else applyRouteStep(index, action, 0);
-                })
+                .setItems(items, (d, which) -> applyRouteStep(index, STEP_ACTIONS[which], 0))
                 .setNegativeButton("Cancel", null)
                 .show();
-    }
-
-    private void askWaitSeconds(int index, int action) {
-        EditText input = new EditText(this);
-        input.setInputType(InputType.TYPE_CLASS_NUMBER);
-        int current = index >= 0 ? routeSteps.get(index)[1] : (action == ACT_WAIT_BLUE ? 3 : 5);
-        input.setText(String.valueOf(Math.max(1, current)));
-        input.setSelectAllOnFocus(true);
-        input.setGravity(Gravity.CENTER);
-        new AlertDialog.Builder(this)
-                .setTitle("Wait time (1–15 seconds)")
-                .setView(input)
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton("OK", (d, w) -> {
-                    int secs;
-                    try { secs = Integer.parseInt(input.getText().toString()); }
-                    catch (NumberFormatException e) { secs = 3; }
-                    applyRouteStep(index, action, Math.min(15, Math.max(1, secs)));
-                }).show();
     }
 
     private void applyRouteStep(int index, int action, int seconds) {
@@ -1541,7 +1460,7 @@ public final class MainActivity extends Activity {
             for (int i = 0; i < arr.length() && i < MAX_ROUTE_STEPS; i++) {
                 org.json.JSONObject o = arr.getJSONObject(i);
                 int a = o.optInt("a", ACT_STRAIGHT);
-                if (a < 1 || a > 7) continue;
+                if (a < 1 || a > 7 || a == 5 || a == 6) continue;   // 5, 6 = removed wait steps
                 addStep(a, Math.min(15, Math.max(0, o.optInt("s", 0))), o.optString("n", ""));
             }
         } catch (org.json.JSONException ignored) { }
@@ -1956,7 +1875,7 @@ public final class MainActivity extends Activity {
             speedAdv.addView(gap(18));
             speedAdv.addView(txt("Acceleration", 14, TEXT, true));
             speedAdv.addView(gap(2));
-            speedAdv.addView(help("After START, a sharp turn, a route turn or a wait, the robot starts at half the "
+            speedAdv.addView(help("After START, a sharp turn or a route turn, the robot starts at half the "
                     + "line-following speed and speeds up to full in this time, so the wheels don't slip. "
                     + "Steering, turns and STOP are never slowed. 0 = off."));
             speedAdv.addView(gap(12));

@@ -11,16 +11,17 @@ The phone talks to the ESP32-S3's **built-in Bluetooth Low Energy** using the No
 - **PID and speed:** live PID tuning, base and max speed, all saved on the robot (NVS).
 - **Speed on curves (off by default):** the PID cruising speed drops smoothly as the line moves off-centre, down to a set % of base speed, and returns on straights.
 - **D filter (off by default):** Off / Light / Medium smoothing of the derivative part only. Independently of it, the derivative restarts without a kick when the line is lost or found again.
-- **Acceleration (off by default):** after START, a sharp turn, a route turn or a wait, the cruising speed starts at 50 % and reaches full base speed in the set time. Steering, turns and STOP are never slowed. With speed on curves, the lower of the two limits is used.
+- **Acceleration (off by default):** after START, a sharp turn or a route turn, the cruising speed starts at 50 % and reaches full base speed in the set time. Steering, turns and STOP are never slowed. With speed on curves, the lower of the two limits is used.
 - **Wheel balance:** a separate left and right motor trim, plus a 2-second "drive straight" test.
 - **Calibration:** manual, auto spin or auto wiggle. The saved calibration is reused at power-on, and the previous one is kept if a new calibration fails.
 - **Sensors in use:** switch off a broken QTR sensor; it is then ignored everywhere.
 - **Uneven floor:** relative black (stretches each reading from lightest to darkest) and smoothing, so the line stays visible when the sensor height changes.
 - **Sharp turn recovery:** uses the QTR edge, optionally helped by the side IR sensors. The spin always ends with the QTR.
 - **Junction detection:** T, left T, right T, cross, corners and boxes, with optional IR confirmation and look-ahead. Each type has its own counter in the app.
-- **Competition route:** programmable steps (left, right, straight, U-turn, wait with blue or green LED, finish), used only at junctions and boxes. Corners and curves are followed automatically.
+- **Competition route:** programmable steps (left, right, straight, U-turn, finish), used only at junctions. With the side-IR option on, a side path must also be seen by that side's IR, so curves never use a step. Corners and curves are followed automatically.
+- **Junction rule (route off, off by default):** always left or always right at every junction (falls back to straight, then the other side). Useful when a track always turns the same way.
 - **When the line ends:** U-turn (default), stop, next route step, or off.
-- **White line on black floor:** normal, auto-detect or always inverted.
+- **White line on black floor:** normal, auto-detect or always inverted. The side IR sensors follow the same setting, so with a white line they report "line" over the white tape.
 - **Live rule status:** what the robot is doing now and why, also written to the Log.
 - **Plan B without a phone:** BOOT press 1 = manual calibration, press 2 = start, press 3 = stop.
 
@@ -108,9 +109,9 @@ The stop acts on the first contact; button bounce is filtered, so one press is a
 | 17 | bits | Rules: bit 0 sharp turn, bit 1 keep previous calibration, bit 2 route mode |
 | 18 | 10–100 | Sharp-turn spin speed % |
 | 19 | 0 | Load the calibration saved in NVS |
-| 20 / 21 | n / step | Route upload: length, then each step (`action << 4 \| seconds`) |
+| 20 / 21 | n / step | Route upload: length, then each step (`action << 4`): 1 left, 2 right, 3 straight, 4 U-turn, 7 finish (5 and 6, the old wait steps, were removed and now finish) |
 | 22 | value | Turn delay, value × 10 ms |
-| 23 / 24 | id / value | Select a setting / set it (settings table in the firmware, ids 1–41; 38 = speed on curves, 39 = curve speed %, 40 = D filter, 41 = acceleration × 100 ms). The app only writes ids the robot reported in frame 0x54 |
+| 23 / 24 | id / value | Select a setting / set it (settings table in the firmware, ids 1–41; 28 = junction rule (0 off, 1 always left, 2 always right), 38 = speed on curves, 39 = curve speed %, 40 = D filter, 41 = acceleration × 100 ms). The app only writes ids the robot reported in frame 0x54 |
 | 26 | 0 | Send all settings (frame 0x54) |
 | 27 | 0 | Reset counters |
 | 28 | 1–10 | Wheel-balance test: drive straight for N seconds |

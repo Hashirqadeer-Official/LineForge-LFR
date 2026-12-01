@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LineForge Simulator</title>
+<style>
+  :root {
+    --bg: #0f1216; --panel: #171b21; --panel2: #1e232b; --border: #2a313b;
+    --text: #e6e9ee; --muted: #8b95a3; --mint: #3ddc97; --red: #ff5d5d;
+    --orange: #ffb020; --blue: #6aa8ff; --purple: #c77dff; --yellow: #ffe14d;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  button, select, input { font: inherit; color: var(--text); }
+  button { background: var(--panel2); border: 1px solid var(--border); border-radius: 8px;
+    padding: 7px 12px; cursor: pointer; }
+  button:hover { border-color: #3d4654; }
+  button.primary { background: var(--mint); color: #08130d; border-color: var(--mint); font-weight: 600; }
+  button.danger { background: var(--red); color: #fff; border-color: var(--red); font-weight: 600; }
+  button.on { border-color: var(--mint); color: var(--mint); }
+  select, input[type=number], input[type=text] { background: var(--bg); border: 1px solid var(--border);
+    border-radius: 6px; padding: 5px 7px; }
+  input[type=number] { width: 84px; }
+  .app { display: grid; grid-template-rows: auto 1fr; height: 100%; }
+  header { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 14px;
+    background: var(--panel); border-bottom: 1px solid var(--border); }
+  header h1 { font-size: 16px; margin: 0 10px 0 0; }
+  header .sep { flex: 1; }
+  .main { display: grid; grid-template-columns: 1fr 380px; min-height: 0; }
+  .stage { position: relative; min-height: 0; }
+  canvas#view { width: 100%; height: 100%; display: block; background: #08090b; }
+  .overlay { position: absolute; left: 12px; top: 10px; right: 12px; pointer-events: none;
+    display: flex; justify-content: space-between; gap: 10px; }
+  .chip { background: rgba(15,18,22,.85); border: 1px solid var(--border); border-radius: 8px;
+    padding: 6px 10px; font-size: 13px; }
+  .hint { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%);
+    background: var(--orange); color: #1a1200; padding: 6px 12px; border-radius: 8px; font-weight: 600; display: none; }
+  aside { background: var(--panel); border-left: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; }
+  .tabs { display: flex; border-bottom: 1px solid var(--border); }
+  .tabs button { flex: 1; border: 0; border-radius: 0; background: none; padding: 10px 4px; color: var(--muted); }
+  .tabs button.active { color: var(--mint); box-shadow: inset 0 -2px 0 var(--mint); }
+  .pane { display: none; overflow: auto; padding: 12px 14px 24px; flex: 1; }
+  .pane.active { display: block; }
+  h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 16px 0 8px; }
+  h3:first-child { margin-top: 2px; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 0; }
+  .row label { flex: 1; }
+  .row .unit { color: var(--muted); font-size: 12px; min-width: 64px; }
+  .help { color: var(--muted); font-size: 12px; margin: 4px 0 8px; }
+  .warn { background: rgba(255,176,32,.1); border: 1px solid rgba(255,176,32,.4); color: #ffd37a;
+    border-radius: 8px; padding: 8px 10px; font-size: 12px; margin: 8px 0; }
+  .bars { display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; height: 90px; align-items: end; }
+  .bar { background: var(--panel2); border-radius: 4px; height: 100%; position: relative; overflow: hidden; }
+  .bar i { position: absolute; left: 0; right: 0; bottom: 0; background: var(--mint); }
+  .bar.off i { background: var(--red); }
+  .barlbl { display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; text-align: center; color: var(--muted); font-size: 11px; }
+  .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .stat { background: var(--panel2); border-radius: 8px; padding: 7px 9px; }
+  .stat b { display: block; font-size: 16px; }
+  .stat span { color: var(--muted); font-size: 11px; }
+  .activity { background: var(--panel2); border-radius: 8px; padding: 8px 10px; min-height: 40px; }
+  .log { font: 12px/1.5 ui-monospace, Consolas, monospace; white-space: pre-wrap; }
+  .steps { list-style: none; padding: 0; margin: 0; }
+  .steps li { display: flex; gap: 6px; align-items: center; padding: 4px 0; }
+  .steps li .n { color: var(--muted); width: 22px; }
+  .legend span { display: inline-block; margin-right: 10px; font-size: 12px; color: var(--muted); }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+  @media (max-width: 900px) {
+    .main { grid-template-columns: 1fr; grid-template-rows: 55vh auto; }
+    aside { border-left: 0; border-top: 1px solid var(--border); }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <h1>LineForge Simulator</h1>
+    <button id="btnStart" class="primary">▶ Start</button>
+    <button id="btnStop" class="danger">■ Stop</button>
+    <button id="btnReset" title="Back to the start position (R)">⟲ Reset</button>
+    <button id="btnPlace" title="Click on the track, drag to aim">📍 Place robot</button>
+    <span class="sep"></span>
+    <label>Sim speed
+      <select id="simSpeed">
+        <option value="0.25">¼×</option><option value="0.5">½×</option>
+        <option value="1" selected>1×</option><option value="2">2×</option>
+        <option value="4">4×</option><option value="8">8×</option>
+      </select>
+    </label>
+    <button id="btnPause">⏸ Pause</button>
+    <button id="btnFollow">🎥 Follow</button>
+  </header>
+  <div class="main">
+    <div class="stage">
+      <canvas id="view"></canvas>
+      <div class="overlay">
+        <div class="chip" id="ovTime">0.00 s</div>
+        <div class="chip" id="ovAct">Stopped</div>
+      </div>
+      <div class="hint" id="placeHint">Click where the robot should stand, drag towards where it should drive</div>
+    </div>
+    <aside>
+      <div class="tabs">
+        <button data-tab="live" class="active">Live</button>
+        <button data-tab="drive">Drive</button>
+        <button data-tab="rules">Rules</button>
+        <button data-tab="route">Route</button>
+        <button data-tab="robot">Robot</button>
+        <button data-tab="track">Track</button>
+        <button data-tab="log">Log</button>
+      </div>
+
+      <div class="pane active" id="pane-live">
+        <h3>Now</h3>
+        <div class="activity" id="liveAct">Stopped</div>
+        <h3>QTR sensors (after processing)</h3>
+        <div class="bars" id="bars"></div>
+        <div class="barlbl"><span>S1</span><span>S2</span><span>S3</span><span>S4</span><span>S5</span><span>S6</span><span>S7</span><span>S8</span></div>
+        <div class="help" id="livePos">Line position: —</div>
+        <div class="stats">
+          <div class="stat"><b id="stIrL">○</b><span>IR left (● = sees the line)</span></div>
+          <div class="stat"><b id="stIrR">○</b><span>IR right</span></div>
+          <div class="stat"><b id="stMot">0 / 0</b><span>Motor PWM L / R</span></div>
+          <div class="stat"><b id="stSpd">0</b><span>Speed mm/s</span></div>
+          <div class="stat"><b id="stLap">—</b><span>Last lap</span></div>
+          <div class="stat"><b id="stOff">0</b><span>Off-track (+2 s each)</span></div>
+          <div class="stat"><b id="stRun">0.00 s</b><span>Run time</span></div>
+          <div class="stat"><b id="stDist">0.0 m</b><span>Distance</span></div>
+        </div>
+        <h3>Counters</h3>
+        <div class="stats" id="counters"></div>
+        <h3>Trail colours</h3>
+        <div class="legend">
+          <span><i style="background:#3ddc97"></i>PID</span>
+          <span><i style="background:#ffb020"></i>sharp-turn spin</span>
+          <span><i style="background:#6aa8ff"></i>route turn</span>
+          <span><i style="background:#c77dff"></i>crossing junction</span>
+          <span><i style="background:#ffe14d"></i>line gone</span>
+        </div>
+      </div>
+
+      <div class="pane" id="pane-drive">
+        <h3>PID (gain = value ÷ divider, like the app)</h3>
+        <div id="pidRows"></div>
+        <h3>Motor speed</h3>
+        <div class="row"><label>Base speed</label><input type="number" id="base" min="0" max="100"><span class="unit">%</span></div>
+        <div class="row"><label>Max speed</label><input type="number" id="max" min="0" max="100"><span class="unit">%</span></div>
+        <div class="help">Changes apply immediately, like Live tuning in the app.</div>
+        <div id="paramsSpeed"></div>
+        <div id="paramsPID"></div>
+        <div class="row"><label><input type="checkbox" id="showAdv"> Show advanced settings</label></div>
+      </div>
+
+      <div class="pane" id="pane-rules">
+        <div class="warn" id="irWarn">The side IR sensors follow the line colour: with <b>White line</b> they report
+          "line" over the white tape, like the QTR. On the real track, check that the IR modules switch cleanly on white
+          (adjust their sensitivity knob). If they don't, set both side-IR options to Off.</div>
+        <h3>Sharp turn recovery</h3>
+        <div class="row"><label>Sharp turn recovery</label><select id="sharpTurn"><option value="1">On</option><option value="0">Off</option></select></div>
+        <div class="row"><label>Spin speed</label><input type="number" id="pivotSpeed" min="10" max="100"><span class="unit">%</span></div>
+        <div id="paramsRules"></div>
+      </div>
+
+      <div class="pane" id="pane-route">
+        <h3>Competition route</h3>
+        <div class="row"><label>Route mode</label><select id="routeOn"><option value="0">Off</option><option value="1">On</option></select></div>
+        <div class="row"><label>Turn delay</label><input type="number" id="turnDelay" min="0" max="500" step="10"><span class="unit">ms</span></div>
+        <div class="help">Steps are used only at junctions (T, left T, right T, cross). Corners and curves
+          are turned by themselves. Sample map, clockwise: <b>Straight</b> (cross), <b>Left</b> (T).
+          Route OFF: the <b>Junction rule</b> below (always left / always right) is used instead.</div>
+        <ul class="steps" id="steps"></ul>
+        <div class="row">
+          <select id="newAct"></select>
+          <button id="addStep">Add step</button>
+        </div>
+        <div id="paramsRoute"></div>
+      </div>
+
+      <div class="pane" id="pane-robot">
+        <h3>Robot body and motors</h3>
+        <div class="help">Measure your robot and enter the values. Top speed = wheel RPM × wheel circumference ÷ 60.</div>
+        <div id="robotRows"></div>
+        <button id="robotDefaults">Reset robot values</button>
+      </div>
+
+      <div class="pane" id="pane-track">
+        <h3>Track</h3>
+        <div class="row"><select id="trackSel" style="flex:1"></select></div>
+        <div class="help" id="trackNote"></div>
+        <div class="row"><label>Off-track distance</label><input type="number" id="offMm" min="20" max="300" value="80"><span class="unit">mm</span></div>
+        <div class="help">Off-track = robot centre further than this from the line for 0.1 s (+2 s penalty, like the rulebook).</div>
+        <h3>Load a picture of a track</h3>
+        <div class="row"><label>Real width of the picture</label><input type="number" id="imgWidth" value="3658"><span class="unit">mm</span></div>
+        <div class="row"><label>Line in the picture is</label>
+          <select id="imgLine"><option value="auto">auto</option><option value="dark">dark</option><option value="light">light</option></select></div>
+        <div class="row"><label>Remove marks thinner than</label><input type="number" id="imgClean" value="8"><span class="unit">mm</span></div>
+        <div class="row"><label>Show as</label>
+          <select id="imgOut"><option value="white">white line on black (competition)</option><option value="black">black line on white</option></select></div>
+        <input type="file" id="imgFile" accept="image/*">
+        <div class="help">Text and thin grid lines are removed by "Remove marks". After loading, use 📍 Place robot.</div>
+      </div>
+
+      <div class="pane" id="pane-log">
+        <div class="row"><button id="clearLog">Clear</button></div>
+        <div class="log" id="log"></div>
+      </div>
+    </aside>
+  </div>
+</div>
+<script src="js/firmware.js"></script>
+<script src="js/tracks.js"></script>
+<script src="js/world.js"></script>
+<script src="js/settings.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

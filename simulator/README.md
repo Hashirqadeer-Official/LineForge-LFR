@@ -1,0 +1,77 @@
+# LineForge Simulator
+
+A 2D line-following simulator that runs the **same logic as the robot's firmware**, copied into JavaScript.
+
+Use it to test routes, junctions, gaps, sharp turns and settings before going to the real track. Nothing to install: it runs in the browser.
+
+## Start it
+
+Open `simulator/index.html` in Chrome or Edge (double-click it).
+
+- **Space** = Start / Stop, **R** = Reset.
+- `index.html?autostart` starts the robot as soon as the page opens.
+
+## What you can do
+
+| Tab | What it's for |
+|---|---|
+| **Live** | What the robot is doing now (same text as the app), the 8 QTR values after processing, side IR, motor PWM, speed, lap time, off-track count, counters |
+| **Drive** | PID as value ÷ divider (exactly like the app), base / max speed, trims, plus curve speed, acceleration and D filter under *Show advanced settings* |
+| **Rules** | Sharp turn recovery, spin speed, line colour, uneven-floor options, when the line ends |
+| **Route** | Route mode, turn delay, route steps (Left, Right, Straight, U-turn, Finish), and the junction rule (always left / always right when route mode is off) |
+| **Robot** | Your robot's measurements: wheel distance, sensor position, motor top speed, motor lag, dead band, motor mismatch, sensor noise |
+| **Track** | Built-in tracks or **a picture of any track** (PNG/JPG). Text and thin grid lines in the picture are removed automatically |
+| **Log** | The robot's messages (junctions, turns, route steps, laps, off-track) |
+
+Settings use the app's names, units and IDs, so a value that works here can be typed into the app directly. Settings are remembered in the browser.
+
+**Trail colours:**
+- green = PID
+- orange = sharp-turn spin
+- blue = route turn
+- purple = crossing a junction
+- yellow = line gone, driving straight
+
+## Built-in tracks
+
+- **Capital Youth Expo 2026 sample map:** rebuilt from the organisers' picture. The positions are estimates (about ±30 mm), the gap is about 60 mm, and it's a white 30 mm line on black. Clockwise route: **Straight** at the cross, **Left** at the T.
+- **Test piece:** a cross, a gap, a 90° corner and a T.
+- **Practice oval:** for PID and speed tuning.
+
+## How it works
+
+- `js/firmware.js`: the firmware's control logic, with the same function names and integer maths. It covers the 5 ms control loop, calibration scaling, white-line inversion, smoothing, relative black, PID with the D filter and kick protection, curve speed, acceleration, the start kick, trims, the side IR filter, junction detection, sharp turn, dead end and the route engine.
+- `js/world.js`: the robot model:
+  - two wheels, with a motor dead band and response time;
+  - 8 QTR sensors that each read a small spot of the floor, with noise;
+  - 2 digital side IR modules;
+  - off-track and lap timing.
+- `js/tracks.js`: built-in tracks and picture loading.
+- `js/settings.js`: settings with the app's IDs and scales.
+- `js/app.js`: the page.
+
+## Tests
+
+```
+node simulator/test/run_tests.js
+```
+
+The tests check that the copied settings table and constants still match `ESP32S3_LFR_BT_NVS_LineForge_v2.ino`. They also drive scenarios on the built-in tracks:
+- laps on the oval;
+- the U-turn at the gap with "line gone for" = 50 ms;
+- a full route lap of the sample map: cross → Straight, T → Left, no off-track.
+
+## Limits (read this)
+
+- **It is a copy of the firmware logic, not the firmware itself.** If the `.ino` logic changes, `js/firmware.js` must be updated by hand. The test catches changed settings and constants, but not changed logic.
+- **PID and speed values found here are a starting point only.** The real robot has wheel slip, battery voltage drop, real sensor height and real motor differences. Do the final tuning on the real track.
+- The default robot measurements are guesses. Enter your own on the **Robot** tab.
+- Not simulated: BLE, NVS, the calibration routine (the simulator assumes a good calibration), the BOOT button and the heartbeat.
+
+## Findings so far
+
+Found with the simulator; check these on the real robot:
+
+1. **Line gone for = 50 ms is too short for the sample map's gap.** The robot does a U-turn at the 60 mm gap. 500 ms crosses it at base speed 20 %.
+2. **Side IR on a white-line track: fixed in the firmware.** Before, the IR modules reported the black floor as "black" all the time, and once the robot spun the wrong way at a gap. Now the firmware flips the IR reading together with the QTR whenever it follows a white line, so "active" always means "this IR sees the line". Check on the real track that the IR modules switch cleanly on white (sensitivity knob). If they don't, set both side-IR options to Off in the app.
+3. On the sample map, without route mode, the robot can go the wrong way at the T (into the short stub), then do a U-turn and lose time. **Route mode** with **Straight** (cross) and **Left** (T) drives the lap correctly.

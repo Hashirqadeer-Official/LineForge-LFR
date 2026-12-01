@@ -53,8 +53,8 @@
     Competition route (option bit 2 = route mode):
     [20,n] Start uploading a route of n steps (0..32)
     [21,step] One route step: high nibble = action, low nibble = seconds
-              1 left, 2 right, 3 straight, 4 U-turn, 5 wait + blue LED,
-              6 wait + green LED, 7 finish (stop)
+              1 left, 2 right, 3 straight, 4 U-turn, 7 finish (stop)
+              (5 and 6, the old wait steps, were removed: they now finish)
     [22,value] Turn delay: drive forward value x 10 ms before turning
     Replies: 0xE1 route finished, 0xE0 route stopped (turn not completed),
              0xE2 line ended and the robot stopped (dead-end action = stop).
@@ -170,7 +170,7 @@ const uint8_t P_JUNCTION_IR = 24;       // (unused: junctions use the QTR only)
 const uint8_t P_LINE_WIDTH = 25;        // (unused)
 const uint8_t P_IR_STABLE = 26;         // ms an IR must stay black (and white) to count: kills flicker
 const uint8_t P_LOOKAHEAD = 27;         // x10 ms: drive on after a side path before looking ahead
-const uint8_t P_JUNCTION_PREFER = 28;   // (unused)
+const uint8_t P_JUNCTION_PREFER = 28;   // junction rule (route OFF): 0 off, 1 always left, 2 always right
 const uint8_t P_JUNCTION_USE_IR = 29;   // 1 = side IR must also see a side path (when there is a choice)
 const uint8_t P_SENSOR_OFF = 30;        // bit s = QTR sensor S(s+1) switched off (broken), S1 = robot's left
 const uint8_t P_SHARP_USE_IR = 31;      // 1 = side IR detections also tell the sharp turn which side the line went
@@ -215,7 +215,7 @@ const ParamDef PARAM_DEFS[PARAM_COUNT + 1] = {
   {1, 5, 3},       // 25 normal line width: 3 sensors
   {0, 50, 4},      // 26 IR stable time 4 ms
   {0, 30, 3},      // 27 look-ahead 30 ms
-  {0, 3, 0},       // 28 route OFF choice: straight, else left
+  {0, 3, 0},       // 28 junction rule: off (1 left, 2 right; 3 = off)
   {0, 1, 1},       // 29 IR confirms side paths: on
   {0, 255, 0},     // 30 sensors switched off: none
   {0, 1, 1},       // 31 sharp turn uses IR: on
@@ -469,13 +469,12 @@ uint8_t lastJunctionType = JT_NONE, junctionSeq = 0;   // reported to the app
 // ---- Competition route (option bit 2) ----
 const uint8_t RULE_ROUTE = 0x04;
 const int MAX_ROUTE_STEPS = 32;
+// Step actions (5 and 6 were the removed wait steps: an old route that still
+// has one finishes there).
 const uint8_t ACT_LEFT = 1, ACT_RIGHT = 2, ACT_STRAIGHT = 3, ACT_UTURN = 4,
-              ACT_WAIT_BLUE = 5, ACT_WAIT_GREEN = 6, ACT_FINISH = 7;
-// Optional external indicator LEDs (-1 = only use the on-board RGB LED).
-const int BLUE_LED_PIN = -1;            // water filled
-const int GREEN_LED_PIN = -1;           // people rescued
+              ACT_FINISH = 7;
 const uint32_t JUNCTION_TIMEOUT_MS = 1500;   // safety: a junction shape never lasts longer
-const uint32_t REVERSE_MS = 250;        // back out of a box before a U-turn
+const uint32_t REVERSE_MS = 250;        // back up a little before every U-turn
 const uint32_t TURN_LEAVE_MIN_MS = 80;
 const uint32_t UTURN_LEAVE_MIN_MS = 300;
 const uint8_t ROUTE_FINISHED = 0xE1, ROUTE_FAILED = 0xE0, LINE_ENDED_STOP = 0xE2;
@@ -484,14 +483,14 @@ bool deadEndArmed = false, deadEndChecking = false;
 uint32_t deadEndArmMs = 0, deadEndLostMs = 0;
 int32_t lastLinePos = 3500;
 const uint8_t RS_FOLLOW = 0, RS_JUNCTION = 1, RS_TURN_FWD = 2, RS_TURN_LEAVE = 3,
-              RS_TURN_FIND = 4, RS_REVERSE = 5, RS_WAIT = 6;
+              RS_TURN_FIND = 4, RS_REVERSE = 5;
 uint8_t route[MAX_ROUTE_STEPS];
 int routeLen = 0;
 int routeIdx = 0;
 int routeUploadLeft = 0;
 int turnDelayMs = 100;                  // cmd 22, saved in NVS
 uint8_t routeState = RS_FOLLOW;
-uint32_t routeStateMs = 0, armedSinceMs = 0, waitMs = 0;
+uint32_t routeStateMs = 0, armedSinceMs = 0;
 bool routeArmed = false, turnIsUTurn = false;
 int8_t turnDir = 0;
 bool robotOn = false;
@@ -557,7 +556,7 @@ void updateCurveFactor(float error, bool lineSeen, float dt) {
 }
 
 // ---------------- Acceleration ramp (option P_ACCEL) ----------------
-// After START, a sharp-turn spin, a route turn / U-turn or a route wait, the
+// After START, a sharp-turn spin or a route turn / U-turn, the
 // PID cruising speed restarts at 50 % of base and rises to 100 % in
 // P_ACCEL x 100 ms (time based, using the measured dt). It only limits
 // speeding UP the cruising speed: steering (PID correction), spins, route
@@ -1639,8 +1638,6 @@ void setup() {
   pinMode(IR_LEFT, INPUT);
   pinMode(IR_RIGHT, INPUT);
   defaultParams();
-  if (BLUE_LED_PIN >= 0) { pinMode(BLUE_LED_PIN, OUTPUT); digitalWrite(BLUE_LED_PIN, LOW); }
-  if (GREEN_LED_PIN >= 0) { pinMode(GREEN_LED_PIN, OUTPUT); digitalWrite(GREEN_LED_PIN, LOW); }
 
   // Start outputs at 0 duty; STBY on TB6612 must be held HIGH in hardware.
   bool leftPWMok = ledcAttach(PWMA, 20000, 8);
@@ -1711,27 +1708,17 @@ void setup() {
 // then decides:
 //   - only one side and nothing ahead = plain 90-degree corner: turn there
 //     automatically (no route step used);
-//   - otherwise (branch with a straight path, T, cross, or a box border)
-//     = run the next route step.
-// Waits stop the motors and light the blue (water) or green (rescue) LED;
-// a U-turn right after a wait backs out of the box first.
-
-void waterLed(bool on) {
-  if (BLUE_LED_PIN >= 0) digitalWrite(BLUE_LED_PIN, on ? HIGH : LOW);
-}
-
-void rescueLed(bool on) {
-  if (GREEN_LED_PIN >= 0) digitalWrite(GREEN_LED_PIN, on ? HIGH : LOW);
-}
+//   - otherwise (branch with a straight path, T, cross, or a box)
+//     = run the next route step (route ON), or the junction rule (route
+//     OFF, P_JUNCTION_PREFER: always left / always right).
+// With P_JUNCTION_USE_IR a side path next to a straight line only counts
+// when that side's IR saw it, so curves never use a step.
 
 void routeReset() {
   routeIdx = 0;
   routeState = RS_FOLLOW;
   routeArmed = false;
   armedSinceMs = 0;
-  waterLed(false);
-  rescueLed(false);
-  showLED(0, 0, 0);
   Serial.printf("Route mode: %d steps\n", routeLen);
 }
 
@@ -1780,29 +1767,40 @@ void routeNextStep(bool straightAhead) {
   }
   const uint8_t step = route[routeIdx++];
   const uint8_t act = step >> 4;
-  const uint8_t secs = step & 0x0F;
-  Serial.printf("Route step %d/%d: action %d (%d s)\n", routeIdx, routeLen, act, secs);
+  Serial.printf("Route step %d/%d: action %d\n", routeIdx, routeLen, act);
   switch (act) {
     case ACT_LEFT:     routeStartTurn(-1, false); break;
     case ACT_RIGHT:    routeStartTurn(1, false); break;
     case ACT_STRAIGHT: routeBackToFollow(); break;
     case ACT_UTURN:    routeStartTurn(1, true); break;
-    case ACT_WAIT_BLUE:
-      showLED(0, 0, 60);
-      waterLed(true);
-      waitMs = secs * 1000UL;
-      setMotors(0, 0);
-      enterRouteState(RS_WAIT);
-      break;
-    case ACT_WAIT_GREEN:
-      showLED(0, 60, 0);
-      rescueLed(true);
-      waitMs = secs * 1000UL;
-      setMotors(0, 0);
-      enterRouteState(RS_WAIT);
-      break;
-    default:           routeFinish(); break;
+    default:           routeFinish(); break;   // finish (and old wait steps)
   }
+}
+
+// Junction rule (route OFF, P_JUNCTION_PREFER): at every junction take the
+// chosen side when that path exists, otherwise straight on, otherwise the
+// other side. Corners are turned automatically (before this is reached).
+void junctionRuleTurn(uint8_t type, bool straight) {
+  const bool hasLeft = type == JT_LEFT_BRANCH || type == JT_T || type == JT_CROSS;
+  const bool hasRight = type == JT_RIGHT_BRANCH || type == JT_T || type == JT_CROSS;
+  const bool preferLeft = params[P_JUNCTION_PREFER] == 1;
+  if (type == JT_BOX) { routeBackToFollow(); return; }   // not a junction: drive on
+  if (preferLeft ? hasLeft : hasRight) {
+    Serial.printf("Junction rule: %s\n", preferLeft ? "left" : "right");
+    routeStartTurn(preferLeft ? -1 : 1, false);
+  } else if (straight) {
+    Serial.println("Junction rule: straight (no path on the chosen side)");
+    routeBackToFollow();
+  } else {
+    Serial.printf("Junction rule: %s (only way)\n", preferLeft ? "right" : "left");
+    routeStartTurn(preferLeft ? 1 : -1, false);
+  }
+}
+
+// Junction rule on: route OFF and P_JUNCTION_PREFER = 1 (left) or 2 (right).
+bool junctionRuleOn() {
+  return !(ruleFlags & RULE_ROUTE) &&
+         (params[P_JUNCTION_PREFER] == 1 || params[P_JUNCTION_PREFER] == 2);
 }
 
 // Returns true when the route engine drives the motors this cycle (PID skipped).
@@ -1838,7 +1836,8 @@ bool routeStep(const int *cal, int32_t total) {
         return true;
       }
       if (jDoneType != JT_NONE) {       // branch, T, cross or box
-        routeNextStep(jDoneStraight);   // next programmed step
+        if (ruleFlags & RULE_ROUTE) routeNextStep(jDoneStraight);   // next programmed step
+        else junctionRuleTurn(jDoneType, jDoneStraight);           // always left / right
         return routeState != RS_FOLLOW || !robotOn;
       }
       if (jActive) {
@@ -1878,19 +1877,6 @@ bool routeStep(const int *cal, int32_t total) {
       if (inState > TURN_TIMEOUT_MS) routeFail("line not found after turn");
       return true;
 
-    case RS_WAIT:
-      setMotors(0, 0);
-      if (inState < waitMs) return true;
-      // A U-turn programmed right after a wait runs immediately (leave the box).
-      if (routeIdx < routeLen && (route[routeIdx] >> 4) == ACT_UTURN) {
-        routeIdx++;
-        Serial.printf("Route step %d/%d: U-turn\n", routeIdx, routeLen);
-        routeStartTurn(1, true);
-      } else {
-        restartRamp();                  // standing still after the wait
-        routeBackToFollow();
-      }
-      return true;
   }
   return false;
 }
@@ -1987,7 +1973,6 @@ uint8_t activityCode() {
   if (pivotDir != 0) return pivotSource == SRC_IR ? (pivotDir < 0 ? 3 : 4) : (pivotDir < 0 ? 1 : 2);
   if (routeState == RS_TURN_FWD || routeState == RS_TURN_LEAVE || routeState == RS_TURN_FIND ||
       routeState == RS_REVERSE) return turnDir < 0 ? 5 : 6;
-  if (routeState == RS_WAIT) return 8;
   if (jActive || routeState == RS_JUNCTION) return 7;
   if (deadEndChecking) return 10;
   return 9;
@@ -2035,14 +2020,28 @@ bool irFilterUpdate(IrFilter &f, bool black, uint32_t nowUs) {
 }
 
 // Polled every loop pass (many times per millisecond).
+// White line on a black floor (lineInverted, from the line colour setting or
+// auto detection): the IR reading is flipped like the QTR readings, so
+// "active" always means "this IR sees the LINE", whatever its colour.
 void updateIR() {
   const uint32_t nowUs = micros();
-  if (irFilterUpdate(irFiltL, digitalRead(IR_LEFT) == IR_BLACK, nowUs)) {
+  const bool seesLineL = (digitalRead(IR_LEFT) == IR_BLACK) != lineInverted;
+  const bool seesLineR = (digitalRead(IR_RIGHT) == IR_BLACK) != lineInverted;
+  // Line colour just changed: take over the current readings without counting
+  // them as new detections (the switch itself is not a line crossing).
+  static bool irInvertedPrev = false;
+  if (lineInverted != irInvertedPrev) {
+    irInvertedPrev = lineInverted;
+    irFiltL = {seesLineL, seesLineL, nowUs};
+    irFiltR = {seesLineR, seesLineR, nowUs};
+    irLeftRose = irRightRose = false;
+  }
+  if (irFilterUpdate(irFiltL, seesLineL, nowUs)) {
     irLeftRose = true;
     irLeftRiseMs = millis();
     robotEvent(EV_IR_LEFT);
   }
-  if (irFilterUpdate(irFiltR, digitalRead(IR_RIGHT) == IR_BLACK, nowUs)) {
+  if (irFilterUpdate(irFiltR, seesLineR, nowUs)) {
     irRightRose = true;
     irRightRiseMs = millis();
     robotEvent(EV_IR_RIGHT);
@@ -2463,8 +2462,8 @@ void loop() {
   updateInversion(calibrated);
   updateLineEvents(calibrated, total);
 
-  if (ruleFlags & RULE_ROUTE) {
-    if (routeStep(calibrated, total)) return;   // route engine drives this cycle
+  if ((ruleFlags & RULE_ROUTE) || junctionRuleOn()) {
+    if (routeStep(calibrated, total)) return;   // route engine / junction rule drives
     if (!robotOn) return;                       // route finished or stopped
     // A sharp curve that does not form a recognised route junction still
     // needs the same recovery available in normal line-following mode.
