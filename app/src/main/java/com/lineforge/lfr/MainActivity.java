@@ -88,12 +88,22 @@ public final class MainActivity extends Activity {
             P_JUNCTION_IR = 24, P_LINE_WIDTH = 25, P_IR_STABLE = 26, P_LOOKAHEAD = 27,
             P_JUNCTION_PREFER = 28, P_JUNCTION_USE_IR = 29, P_SENSOR_OFF = 30, P_SHARP_USE_IR = 31,
             P_DEAD_END_ACTION = 32, P_DEAD_END_CONFIRM = 33, P_IR_MEMORY = 34,
-            P_RELATIVE = 35, P_REL_CONTRAST = 36, P_SMOOTH = 37, PARAM_COUNT = 37;
+            P_RELATIVE = 35, P_REL_CONTRAST = 36, P_SMOOTH = 37,
+            P_CURVE_SLOW = 38, P_CURVE_SPEED = 39, P_D_FILTER = 40, P_ACCEL = 41, PARAM_COUNT = 41;
+    /**
+     * Highest setting id every firmware before "speed on curves" knows. Until the
+     * robot reports its settings frame, the app never writes ids above this:
+     * an older firmware rejects an unknown id but keeps the previous one selected,
+     * so the following value would land on the wrong setting.
+     */
+    private static final int LEGACY_PARAM_COUNT = 37;
+    /** Settings the connected robot reported (0 = not reported yet). */
+    private int robotParamCount = 0;
     /** App unit (%, ms) = firmware value x scale. */
     private static final int[] PARAM_SCALE = {1, 10, 100, 1, 1, 1, 100, 1, 1, 1, 1, 10, 10, 10, 10, 100, 1, 100, 100, 1, 1, 1,
-            1, 1, 1, 1, 1, 10, 1, 1, 1, 1, 1, 10, 10, 1, 1, 1};
+            1, 1, 1, 1, 1, 10, 1, 1, 1, 1, 1, 10, 10, 1, 1, 1, 1, 1, 1, 100};
     private static final int[] PARAM_DEFAULT = {0, 50, 15, 0, 0, 35, 15, 1, 0, 0, 6, 10, 5, 25, 15, 30, 2, 5, 10, 0, 100, 100,
-            1, 1, 0, 3, 4, 3, 0, 1, 0, 1, 0, 5, 20, 1, 40, 1};
+            1, 1, 0, 3, 4, 3, 0, 1, 0, 1, 0, 5, 20, 1, 40, 1, 0, 60, 0, 0};
     private static final String[] JUNCTION_NAMES = {"none", "left corner", "right corner",
             "left T (left + straight)", "right T (right + straight)", "T junction", "cross (+)", "box / stop zone"};
     // Route actions shared with the firmware (command 21: action << 4 | seconds).
@@ -118,6 +128,11 @@ public final class MainActivity extends Activity {
     private QtrSensorView sensorView;
     private TextView sensorInfo, calibrationInfo, linkInfo;
     private boolean liveTune = false;
+    /** Advanced settings shown (app-only preference; never sent to the robot). */
+    private boolean advancedMode = false;
+    /** Views shown only in Advanced mode. Hidden views keep their values and still
+     *  receive the robot's settings; Send to robot sends every id regardless. */
+    private final List<View> advancedViews = new ArrayList<>();
     private boolean calibrationValid = false;
     private boolean queryReceived = false;
     private SharedPreferences preferences;
@@ -329,6 +344,7 @@ public final class MainActivity extends Activity {
     // ------------------------------------------------------------ main layout
 
     private void createInterface() {
+        advancedMode = preferences.getBoolean("advanced_ui", false);
         LinearLayout screen = col();
         screen.setBackgroundColor(BG);
         setContentView(screen);
@@ -488,8 +504,9 @@ public final class MainActivity extends Activity {
         content.addView(sensorCard, full());
         content.addView(gap(12));
 
-        content.addView(buildCountersCard(), full());
-        content.addView(gap(12));
+        LinearLayout countersAdv = advGroup(content);
+        countersAdv.addView(buildCountersCard(), full());
+        countersAdv.addView(gap(12));
 
         speed = new SpeedControl();
         content.addView(speed.view, full());
@@ -541,7 +558,20 @@ public final class MainActivity extends Activity {
         kd = new PidControl("KD", "Derivative", "Damps wobbling. Raise it if the robot oscillates.", PURPLE, 5, 1, 0);
         content.addView(kp.view, full()); content.addView(gap(12));
         content.addView(ki.view, full()); content.addView(gap(12));
-        content.addView(kd.view, full()); content.addView(gap(14));
+        content.addView(kd.view, full()); content.addView(gap(12));
+
+        LinearLayout dCard = card();
+        dCard.addView(cardHeader("D filter", "smooths the KD part only"));
+        dCard.addView(gap(6));
+        dCard.addView(help("Sensor noise makes the derivative jumpy, so a high KD can make the robot twitch. "
+                + "The filter smooths only the KD part; KP, KI and KD values stay the same. "
+                + "Light reacts almost as fast as Off; Medium is calmer but a little later. "
+                + "Sent to the robot right away."));
+        dCard.addView(gap(10));
+        dCard.addView(paramSeg(P_D_FILTER, new String[]{"Off", "Light", "Medium"}).view, full());
+        LinearLayout dAdv = advGroup(content);
+        dAdv.addView(dCard, full());
+        dAdv.addView(gap(14));
 
         LinearLayout buttons = row();
         Button apply = button("Send to robot", MINT, BG);
@@ -641,6 +671,19 @@ public final class MainActivity extends Activity {
         calStartButton.setOnClickListener(v -> startCalibration());
         steps.addView(calStartButton, new LinearLayout.LayoutParams(-1, dp(52)));
         content.addView(steps, full());
+        content.addView(gap(12));
+
+        LinearLayout planB = card();
+        planB.addView(cardHeader("Plan B: no phone", "BOOT button on the ESP32"));
+        planB.addView(gap(6));
+        planB.addView(help("1. Put the robot on the line (centered).\n"
+                + "2. Press and release BOOT. LED orange → after 1 s it wiggles left/right for 5 s to calibrate.\n"
+                + "3. Then it follows the line by itself with the PID, speed and rules saved on the robot.\n"
+                + "Press BOOT again at any time = STOP. The app is not needed, but if it is connected its STOP "
+                + "works too. If calibration fails it uses the saved calibration (when \"keep previous "
+                + "calibration\" is ON), otherwise the LED turns red and it does not start.\n"
+                + "Do not hold BOOT while switching on or pressing RESET (that is the upload mode)."));
+        content.addView(planB, full());
 
         updateCalibrationPanel();
         return content;
@@ -807,6 +850,22 @@ public final class MainActivity extends Activity {
         return t;
     }
 
+    /** Section added to parent that is visible only in Advanced mode. */
+    private LinearLayout advGroup(LinearLayout parent) {
+        LinearLayout g = col();
+        g.setVisibility(advancedMode ? View.VISIBLE : View.GONE);
+        advancedViews.add(g);
+        parent.addView(g, full());
+        return g;
+    }
+
+    /** Presentation only: shows/hides views. No setting changes, nothing is sent. */
+    private void setAdvancedMode(boolean on) {
+        advancedMode = on;
+        preferences.edit().putBoolean("advanced_ui", on).apply();
+        for (View v : advancedViews) v.setVisibility(on ? View.VISIBLE : View.GONE);
+    }
+
     /** Tappable "▸ title" header that shows/hides the returned section. */
     private LinearLayout collapsible(LinearLayout parent, String title) {
         TextView head = txt("▸  " + title, 13, MINT, true);
@@ -849,18 +908,34 @@ public final class MainActivity extends Activity {
         return sg;
     }
 
+    /** Highest setting id that is safe to write to the connected robot. */
+    private int writableParamCount() {
+        return robotParamCount > 0 ? Math.min(PARAM_COUNT, robotParamCount) : LEGACY_PARAM_COUNT;
+    }
+
     private void setParam(int id, int fwValue) {
         preferences.edit().putInt("p" + id, fwValue).apply();
         if (paramSteppers[id] != null) paramSteppers[id].set(fwValue * PARAM_SCALE[id]);
-        if (connected) sendBytes(new byte[]{23, (byte)id, 24, (byte)fwValue}, false);
+        if (connected) {
+            if (id <= writableParamCount()) {
+                sendBytes(new byte[]{23, (byte)id, 24, (byte)fwValue}, false);
+            } else if (robotParamCount > 0) {
+                showToast("Saved in the app. The robot's firmware is older and doesn't have this setting: "
+                        + "flash the new firmware to use it.");
+            } else {
+                showToast("Saved in the app. It is sent once the robot has reported its settings.");
+            }
+        }
         if (id == P_INVERT_MODE) updateInvertUi();
         if (id == P_SENSOR_OFF) updateSensorChips();
     }
 
+    /** Sends every setting the robot knows (uploadAll uses this too). */
     private void sendAllParams() {
         if (!connected) return;
-        byte[] b = new byte[PARAM_COUNT * 4];
-        for (int id = 1; id <= PARAM_COUNT; id++) {
+        final int count = writableParamCount();
+        byte[] b = new byte[count * 4];
+        for (int id = 1; id <= count; id++) {
             int k = (id - 1) * 4;
             b[k] = 23; b[k + 1] = (byte)id; b[k + 2] = 24; b[k + 3] = (byte)paramValue(id);
         }
@@ -869,6 +944,10 @@ public final class MainActivity extends Activity {
 
     /** The robot's saved settings are the source of truth once it reports them. */
     private void applyParamsFromRobot(byte[] payload) {
+        robotParamCount = Math.min(payload.length, PARAM_COUNT);
+        if (payload.length < PARAM_COUNT)
+            addEvent("Robot firmware has " + payload.length + " of " + PARAM_COUNT
+                    + " settings. Newer settings (e.g. speed on curves) need the new firmware.");
         SharedPreferences.Editor e = preferences.edit();
         for (int i = 0; i < payload.length && i < PARAM_COUNT; i++) {
             int id = i + 1, v = payload[i] & 255;
@@ -1010,6 +1089,14 @@ public final class MainActivity extends Activity {
         intro.addView(ruleMemoryLabel, full());
         intro.addView(gap(4));
         intro.addView(help("Every turn a rule starts and ends is also written in the Log."));
+        intro.addView(gap(12));
+        LinearLayout advRow = row();
+        LinearLayout advText = col();
+        advText.addView(txt("Advanced settings", 14, TEXT, true));
+        advText.addView(txt("Show every setting on all tabs (only changes what is shown)", 11, MUTED, false));
+        advRow.addView(advText, weighted());
+        advRow.addView(new Toggle(advancedMode, this::setAdvancedMode).view);
+        intro.addView(advRow, full());
         content.addView(intro, full());
         content.addView(gap(12));
         int flags = preferences.getInt("rule_flags", RULE_KEEP_OLD_CAL);
@@ -1018,9 +1105,10 @@ public final class MainActivity extends Activity {
         LinearLayout line = card();
         line.addView(cardHeader("Line sensors", "used by every rule"));
         line.addView(gap(12));
-        line.addView(paramStepper(P_LINE_THRESHOLD, "Black threshold",
+        LinearLayout lineAdv = advGroup(line);
+        lineAdv.addView(paramStepper(P_LINE_THRESHOLD, "Black threshold",
                 "How dark a sensor must read to count as the line", 10, 100, "%", MINT).view, full());
-        line.addView(label("Sensors in use"));
+        lineAdv.addView(label("Sensors in use"));
         LinearLayout chips = row();
         for (int i = 0; i < 8; i++) {
             final int bit = i;
@@ -1031,30 +1119,30 @@ public final class MainActivity extends Activity {
             if (i > 0) chips.addView(hgap(4));
             chips.addView(chip, new LinearLayout.LayoutParams(0, dp(40), 1f));
         }
-        line.addView(chips, full());
+        lineAdv.addView(chips, full());
         updateSensorChips();
-        line.addView(gap(6));
-        line.addView(help("Tap a sensor to switch it OFF if it is broken (e.g. always reads 100). An OFF sensor "
+        lineAdv.addView(gap(6));
+        lineAdv.addView(help("Tap a sensor to switch it OFF if it is broken (e.g. always reads 100). An OFF sensor "
                 + "always counts as white and is ignored by PID, junctions, sharp turns and calibration. "
                 + "S1 = robot's left. The edges then start at the outermost working sensor."));
-        line.addView(txt("Uneven floor", 14, TEXT, true));
-        line.addView(gap(2));
-        line.addView(help("On bumps the sensor height changes: lifted, the black line reads only grey. "
+        lineAdv.addView(txt("Uneven floor", 14, TEXT, true));
+        lineAdv.addView(gap(2));
+        lineAdv.addView(help("On bumps the sensor height changes: lifted, the black line reads only grey. "
                 + "These two settings keep the line visible."));
-        line.addView(label("Relative black"));
-        line.addView(paramSeg(P_RELATIVE, new String[]{"Off", "On"}).view, full());
-        line.addView(gap(6));
-        line.addView(help("On: every reading is stretched so the lightest sensor = 0 and the darkest = 100. "
+        lineAdv.addView(label("Relative black"));
+        lineAdv.addView(paramSeg(P_RELATIVE, new String[]{"Off", "On"}).view, full());
+        lineAdv.addView(gap(6));
+        lineAdv.addView(help("On: every reading is stretched so the lightest sensor = 0 and the darkest = 100. "
                 + "The line stays black even when all sensors read lighter on a bump."));
-        line.addView(gap(12));
-        line.addView(paramStepper(P_REL_CONTRAST, "Minimum contrast",
+        lineAdv.addView(gap(12));
+        lineAdv.addView(paramStepper(P_REL_CONTRAST, "Minimum contrast",
                 "Stretch only if the darkest sensor is at least this much darker than the lightest. "
                 + "Raise if dirt is seen as a line, lower if the line is lost on bumps.",
                 5, 80, "%", PURPLE).view, full());
-        line.addView(label("Smoothing"));
-        line.addView(paramSeg(P_SMOOTH, new String[]{"Off", "Light", "Medium", "Strong"}).view, full());
-        line.addView(gap(6));
-        line.addView(help("Averages each sensor with its last readings so one bad reading doesn't jerk the "
+        lineAdv.addView(label("Smoothing"));
+        lineAdv.addView(paramSeg(P_SMOOTH, new String[]{"Off", "Light", "Medium", "Strong"}).view, full());
+        lineAdv.addView(gap(6));
+        lineAdv.addView(help("Averages each sensor with its last readings so one bad reading doesn't jerk the "
                 + "robot. Stronger = calmer but reacts a little later (use Light at high speed)."));
         line.addView(label("Line color"));
         line.addView(paramSeg(P_INVERT_MODE, new String[]{"Black line", "Auto", "White line"}).view, full());
@@ -1068,7 +1156,7 @@ public final class MainActivity extends Activity {
         invertOptions.addView(gap(12));
         invertOptions.addView(paramStepper(P_INVERT_CONFIRM, "Confirm time",
                 "The pattern must last this long (a junction is shorter)", 2, 50, "ms", PURPLE).view, full());
-        line.addView(invertOptions, full());
+        advGroup(line).addView(invertOptions, full());
         updateInvertUi();
         content.addView(line, full());
         content.addView(gap(12));
@@ -1082,42 +1170,44 @@ public final class MainActivity extends Activity {
                 + "QTR: if the line was in the left edge zone and then the robot loses it → spin left in place "
                 + "(right motor forward, left backward) until the line is back near the center, then PID continues. "
                 + "The right edge mirrors it."));
-        sharp.addView(label("Use side IR to detect sharp turns"));
-        sharp.addView(paramSeg(P_SHARP_USE_IR, new String[]{"Off (QTR only)", "On (IR + QTR)"}).view, full());
-        sharp.addView(gap(6));
-        sharp.addView(help("On (right side, left mirrors it):\n"
+        LinearLayout sharpIrAdv = advGroup(sharp);
+        sharpIrAdv.addView(label("Use side IR to detect sharp turns"));
+        sharpIrAdv.addView(paramSeg(P_SHARP_USE_IR, new String[]{"Off (QTR only)", "On (IR + QTR)"}).view, full());
+        sharpIrAdv.addView(gap(6));
+        sharpIrAdv.addView(help("On (right side, left mirrors it):\n"
                 + "1. IR-R sees a line → the robot remembers \"right\".\n"
                 + "2. If the QTR still sees the line straight ahead, it keeps following it (PID); after "
                 + "IR memory it forgets the side line.\n"
                 + "3. If the QTR loses the line → spin RIGHT (the IR side goes before the QTR edge).\n"
                 + "4. The QTR ends the spin (line back near the center), then PID continues."));
-        sharp.addView(gap(8));
+        sharpIrAdv.addView(gap(8));
         irLiveLabel = txt("IR-L  ○      IR-R  ○", 13, MUTED, true);
-        sharp.addView(irLiveLabel, full());
-        sharp.addView(gap(12));
-        sharp.addView(paramStepper(P_IR_STABLE, "IR stable time",
+        sharpIrAdv.addView(irLiveLabel, full());
+        sharpIrAdv.addView(gap(12));
+        sharpIrAdv.addView(paramStepper(P_IR_STABLE, "IR stable time",
                 "The IR must stay black this long to count (and white as long before the next one). "
                 + "Removes flicker so one line = one count. 0 = count every flicker.", 0, 50, "ms", PURPLE).view, full());
-        sharp.addView(gap(12));
-        sharp.addView(paramStepper(P_IR_MEMORY, "IR memory",
+        sharpIrAdv.addView(gap(12));
+        sharpIrAdv.addView(paramStepper(P_IR_MEMORY, "IR memory",
                 "How long the IR side is remembered while the QTR still sees the line going straight. "
                 + "Raise if the robot misses turns, lower if it turns at side lines it should pass.",
                 5, 100, "ms", PURPLE).view, full());
-        sharp.addView(gap(12));
+        sharpIrAdv.addView(gap(12));
         pivotSpeedStep = new Stepper("Spin speed", "Motor power while turning in place", 10, 100,
                 preferences.getInt("pivot_speed", 35), "%", MINT, true);
         pivotSpeedStep.onCommit = v -> { saveRuleOptions(); sendRuleOptions(true); };
         sharp.addView(pivotSpeedStep.view, full());
         sharp.addView(gap(14));
-        sharp.addView(paramStepper(P_EDGE_ZONE, "Edge zone",
+        LinearLayout sharpEdgeAdv = advGroup(sharp);
+        sharpEdgeAdv.addView(paramStepper(P_EDGE_ZONE, "Edge zone",
                 "Line at position ≤ this (left) or ≥ 7000 − this (right) counts as at the edge",
                 1, 30, "", BLUE).view, full());
-        sharp.addView(gap(14));
-        sharp.addView(paramStepper(P_SHARP_STOP, "Stop when within ± of center",
+        sharpEdgeAdv.addView(gap(14));
+        sharpEdgeAdv.addView(paramStepper(P_SHARP_STOP, "Stop when within ± of center",
                 "Spin stops when the line position is within this distance of 3500 "
                 + "(e.g. 1000 = between 2500 and 4500). 3500 = stop as soon as the line appears.",
                 0, 35, "", BLUE).view, full());
-        LinearLayout sharpAdv = collapsible(sharp, "More settings");
+        LinearLayout sharpAdv = collapsible(sharpEdgeAdv, "More settings");
         sharpAdv.addView(paramStepper(P_SHARP_TIMEOUT, "Give up after",
                 "Back to normal PID if the line isn't found", 1, 50, "ms", ORANGE).view, full());
         content.addView(sharp, full());
@@ -1157,7 +1247,8 @@ public final class MainActivity extends Activity {
         c.addView(help("Steps are used ONLY at junctions: T, left T (left + straight), right T (right + straight) "
                 + "and cross, plus boxes (for the waits). 90° corners and curves are turned by themselves and "
                 + "never use a step. When the line ends: see the card above. "
-                + "Start the robot inside the Start box. While route mode is on, sharp turn recovery is not used."));
+                + "Start the robot inside the Start box. If Sharp turn recovery is ON it also helps on sharp "
+                + "curves that are not junctions."));
         c.addView(gap(16));
 
         c.addView(txt("Quick setup from the map", 14, TEXT, true));
@@ -1216,7 +1307,7 @@ public final class MainActivity extends Activity {
         c.addView(edit, full());
         c.addView(gap(16));
 
-        LinearLayout routeAdv = collapsible(c, "Advanced route settings");
+        LinearLayout routeAdv = collapsible(advGroup(c), "Advanced route settings");
         routeAdv.addView(paramStepper(P_BOX_DETECT, "Box detection",
                 "Whole sensor array dark this long = inside a box", 5, 100, "ms", BLUE).view, full());
         routeAdv.addView(gap(12));
@@ -1847,6 +1938,29 @@ public final class MainActivity extends Activity {
             view.addView(maxStep.view, full());
             view.addView(gap(10));
             view.addView(help("Changes are sent to the robot right away. Start gives a short kick at max speed."));
+            LinearLayout speedAdv = advGroup(view);
+            speedAdv.addView(gap(18));
+            speedAdv.addView(txt("Speed on curves", 14, TEXT, true));
+            speedAdv.addView(gap(2));
+            speedAdv.addView(help("On: the robot slows down when the line moves away from the center (a curve) "
+                    + "and speeds up again when the line is back in the middle. Small wobbles near the "
+                    + "center are ignored. Only the line-following speed changes; the start kick, "
+                    + "sharp turns and route turns are not affected."));
+            speedAdv.addView(gap(8));
+            speedAdv.addView(paramSeg(P_CURVE_SLOW, new String[]{"Off", "On"}).view, full());
+            speedAdv.addView(gap(12));
+            speedAdv.addView(paramStepper(P_CURVE_SPEED, "Curve speed",
+                    "% of base speed on the sharpest curve. 100% = no slowing.",
+                    20, 100, "%", ORANGE).view, full());
+            speedAdv.addView(gap(18));
+            speedAdv.addView(txt("Acceleration", 14, TEXT, true));
+            speedAdv.addView(gap(2));
+            speedAdv.addView(help("After START, a sharp turn, a route turn or a wait, the robot starts at half the "
+                    + "line-following speed and speeds up to full in this time, so the wheels don't slip. "
+                    + "Steering, turns and STOP are never slowed. 0 = off."));
+            speedAdv.addView(gap(12));
+            speedAdv.addView(paramStepper(P_ACCEL, "Speed-up time", "Half to full speed. 0 = off",
+                    0, 20, "ms", GREEN).view, full());
             view.addView(gap(18));
             view.addView(txt("Wheel balance", 14, TEXT, true));
             view.addView(gap(2));
@@ -2530,6 +2644,7 @@ public final class MainActivity extends Activity {
         startPending = false;
         queryReceived = false;
         connected = false;
+        robotParamCount = 0;   // the next robot may run another firmware
         if (sensorView != null) sensorView.setConnected(false);
         if (calibrating) finishCalibration(false, "Connection lost during calibration. Reconnect and check the result.");
         resetWarningShown = false;

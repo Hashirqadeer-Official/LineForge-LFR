@@ -5,7 +5,7 @@
     Service 6E400001-..., RX 6E400002-... (phone writes), TX 6E400003-... (notify)
 
   - Power-on does NOT calibrate: it reuses the calibration saved in NVS.
-    Calibrate only from the app (RECALIBRATE SENSORS): 2 s stationary on
+    Calibrate from the app (manual / auto spin / auto wiggle) or BOOT. Manual: 2 s stationary on
     WHITE, then 5 s sweeping all 8 sensors over the BLACK line.
     LED: GREEN = calibrated, ORANGE = no calibration yet (press RECALIBRATE),
     WHITE = calibrating, RED = calibration failed.
@@ -13,8 +13,11 @@
   - Valid calibration is saved in NVS.
   - PID tuning is saved in NVS 2 s after the last changed parameter;
     STOP also saves pending PID changes immediately.
-  - Press BOOT (GPIO0) to stop immediately; hold for 2 s AFTER boot,
-    or send [8, 1], to recalibrate. Put the array on WHITE first.
+  - BOOT (GPIO0), no phone needed: robot stopped -> press + release =
+    after 1 s a 5 s wiggle calibration on the line, then it follows the
+    line by itself. Running / calibrating / waiting -> press = STOP
+    (acts on the first contact; contact bounce is filtered, 30 ms).
+    App calibration: send [8, 1..3].
   - Recalibration stops the motors and requires a fresh START command.
   - START/STOP emit checksummed status replies so the
     unchanged phone app shows the actual ESP32 run state, not just a request.
@@ -27,7 +30,8 @@
       [8,1] Recalibrate manually: 2 s still on white + 5 s hand sweep
       [8,2] Auto calibrate: spin in place on the line
       [8,3] Auto calibrate: wiggle left/right over the line
-            (BOOT button held 2 s = manual calibration)
+            (BOOT button, no phone needed: press = 5 s wiggle calibration, then
+             follow the line; press again = STOP)
     [9,0] Read back PID and status: reply = 9 bytes:
       [0xD0, kpVal, kpDiv, kiVal, kiDiv, kdVal, kdDiv, flags, checksum]
       flags bit 0=calibration OK, bit 1=running, bit 2=calibrating
@@ -41,7 +45,7 @@
     STOP [7,0] during calibration cancels it (previous calibration kept).
     [17,flags] Option bits: bit 0 = sharp-turn recovery,
                bit 1 = keep the saved calibration if a new one fails,
-               bit 2 = competition route mode, bit 3 = IR turn rule
+               bit 2 = competition route mode (bit 3, the old IR turn rule, is ignored)
     [19,0] Use the calibration saved in NVS (reply 0xC2, or NAK if none)
     Competition route (option bit 2 = route mode):
     [20,n] Start uploading a route of n steps (0..32)
@@ -49,12 +53,17 @@
               1 left, 2 right, 3 straight, 4 U-turn, 5 wait + blue LED,
               6 wait + green LED, 7 finish (stop)
     [22,value] Turn delay: drive forward value x 10 ms before turning
-    Replies: 0xE1 route finished, 0xE0 route stopped (turn not completed).
+    Replies: 0xE1 route finished, 0xE0 route stopped (turn not completed),
+             0xE2 line ended and the robot stopped (dead-end action = stop).
     Settings (every rule's thresholds/timeouts, saved in NVS):
     [23,id] select setting id (see PARAM table)   [24,value] set it
     [26,0] send all settings (frame type 54)      [27,0] reset counters
     [28,s] wheel-balance test: drive straight at base speed for s seconds (1..10), no PID
-    Type 54: settings, one byte per setting id 1..PARAM_COUNT.
+    Type 54: settings, one byte per setting id 1..PARAM_COUNT (41; the app
+             only writes ids the robot reported, so older firmware stays safe).
+             38/39 = speed on curves (off by default) / curve speed % of base,
+             40 = D filter (0 off, 1 light, 2 medium), 41 = acceleration
+             ramp x100 ms (0 off). All new options are off by default.
     Type 55: counters (18 bytes; 14..17 = T, left T, right T, cross): IR-L count u16, IR-R count u16, junctions, left turns,
              right turns, gaps, flags (bit0 IR-L sees black, bit1 IR-R,
              bit2 line inverted), inversions.
@@ -119,7 +128,9 @@ const int DEFAULT_AUTO_CAL_SPEED = 30;  // percent
 const uint32_t WIGGLE_HALF_MS = 400;   // one left or right swing
 const uint32_t PID_SAVE_DELAY_MS = 2000;
 const uint32_t CONTROL_PERIOD_US = 5000;
-const uint32_t BOOT_HOLD_MS = 2000;
+const uint32_t BOOT_START_DELAY_MS = 1000;  // time to take the hand away after pressing BOOT
+const uint32_t BOOT_CAL_MS = 5000;          // BOOT run: wiggle calibration length
+const uint32_t BOOT_DEBOUNCE_MS = 30;       // BOOT contact bounce filter
 const uint32_t TELEMETRY_PERIOD_MS = 125; // 8Hz, 19-byte packet, ~152B/s
 const uint32_t TELEMETRY_LEASE_MS = 4000; // off after app stops refreshing
 // When WAIT_FOR_APP=false, the robot may run without a phone.
@@ -167,7 +178,11 @@ const uint8_t P_IR_MEMORY = 34;         // x10 ms: forget an IR side line after 
 const uint8_t P_RELATIVE = 35;          // 1 = relative black: stretch each reading lightest..darkest
 const uint8_t P_REL_CONTRAST = 36;      // x10: minimum darkest-lightest difference to stretch
 const uint8_t P_SMOOTH = 37;            // 0 off, 1 light, 2 medium, 3 strong
-const uint8_t PARAM_COUNT = 37;
+const uint8_t P_CURVE_SLOW = 38;        // 1 = slow the PID cruising speed down on curves
+const uint8_t P_CURVE_SPEED = 39;       // % of base speed used when the line is far off center
+const uint8_t P_D_FILTER = 40;          // derivative filter: 0 off, 1 light (8 ms), 2 medium (20 ms)
+const uint8_t P_ACCEL = 41;             // x100 ms: cruising speed 50 % -> 100 % of base after start/turns (0 = off)
+const uint8_t PARAM_COUNT = 41;
 struct ParamDef { uint8_t minV, maxV, def; };
 const ParamDef PARAM_DEFS[PARAM_COUNT + 1] = {
   {0, 0, 0},       // 0 unused
@@ -208,6 +223,10 @@ const ParamDef PARAM_DEFS[PARAM_COUNT + 1] = {
   {0, 1, 1},       // 35 relative black: on
   {5, 80, 40},     // 36 minimum contrast 40 %
   {0, 3, 1},       // 37 smoothing: light
+  {0, 1, 0},       // 38 speed on curves: off
+  {20, 100, 60},   // 39 curve speed 60 % of base speed
+  {0, 2, 0},       // 40 D filter: off
+  {0, 20, 0},      // 41 acceleration ramp: off (1..20 = 0.1..2.0 s)
 };
 uint8_t params[PARAM_COUNT + 1];
 uint8_t selectedParam = 0;
@@ -225,7 +244,7 @@ const int BIN1 = 40, BIN2 = 39, PWMB = 47; // right motor
 const int QTR[8] = {7, 15, 16, 17, 18, 8, 9, 10};
 const int IR_LEFT = 14, IR_RIGHT = 4;   // side IR sensors (IR-L, IR-R), digital modules
 const int IR_BLACK = HIGH;              // module output level when it sees the black line
-const int USER_BOOT_GPIO  = 0;                // hold after startup to recalibrate
+const int USER_BOOT_GPIO  = 0;                // BOOT: phone-free run / STOP (see checkBootButton)
 
 // ---------------- BLE Nordic UART transport ----------------
 // Replaces the HC-05/HC-06 UART. It offers the same available/peek/read/write
@@ -370,6 +389,13 @@ int black[8] = {0};
 bool calOk = false;
 bool calibrating = false;
 bool calibrationPending = false;
+// App-started calibration must stop if its BLE link vanishes. A calibration
+// started from BOOT is intentionally allowed to run with no phone present.
+bool calibrationRequiresBle = false;
+bool bootCalibration = false;        // this calibration was started by BOOT (5 s wiggle)
+bool startAfterCalibration = false;  // BOOT run: start following when calibration ends
+uint32_t bootCalibrateAtMs = 0;      // BOOT run waiting to begin (0 = none)
+bool bootSwallowPress = false;       // ignore BOOT until released (it just stopped calibration)
 const uint8_t CAL_MANUAL = 1, CAL_SPIN = 2, CAL_WIGGLE = 3;
 uint8_t pendingCalMode = CAL_MANUAL;
 volatile bool calibrationAbort = false;  // set by STOP during calibration
@@ -391,7 +417,12 @@ const uint32_t IR_TURN_FAILSAFE_MS = 5000;  // safety only: never reached in a n
 
 // ---- Side IR sensors ----
 bool irLeftActive = false, irRightActive = false;   // debounced: sees black
-bool irLeftRose = false, irRightRose = false;       // new detection, for rules
+bool irLeftRose = false, irRightRose = false;       // new detection since the last control cycle
+// The new detections of THIS control cycle (taken from the flags above at the
+// start of every cycle). When the sharp-turn rule is skipped (route turn,
+// junction crossing) they are simply dropped, so an old detection can never
+// steer a later sharp turn. Junctions use irLeftActive / irLeftRiseMs instead.
+bool cycleIrLeftRose = false, cycleIrRightRose = false;
 // Flicker filter: a detection counts only after the module output stayed
 // black for P_IR_STABLE ms; it must stay white as long before the next one.
 struct IrFilter { bool state; bool raw; uint32_t sinceUs; };
@@ -462,11 +493,19 @@ uint32_t routeStateMs = 0, armedSinceMs = 0, waitMs = 0;
 bool routeArmed = false, turnIsUTurn = false;
 int8_t turnDir = 0;
 bool robotOn = false;
+// True only for a BOOT-button start. This preserves normal BLE-heartbeat
+// protection while still allowing a phone-free fallback run.
+bool standaloneMode = false;
+bool smoothReady = false;            // sensor smoothing has a first value (cleared at START)
 bool pidLast = false;
 bool startPulseActive = false;
 uint32_t startPulseAtMs = 0;
 bool pidDirty = false;
 float lastError = 0.0f;
+bool pidLineSeen = false;               // line was seen in the previous PID cycle
+float dTerm = 0.0f;                     // error change per second (filtered if P_D_FILTER)
+uint32_t controlCycle = 0, pidCycle = 0; // detect cycles where a rule drove instead of PID
+const float D_FILTER_TAU[3] = {0.0f, 0.008f, 0.020f};   // s: off, light, medium
 float lastSeenSide = 1.0f;
 float iTerm = 0.0f;
 uint32_t lastUs = 0;
@@ -484,6 +523,56 @@ int maxSpeed = DEFAULT_MAX_SPEED;       // percent, set from app (cmd 14)
 int maxPwm() { return maxSpeed * 255 / 100; }
 // Base can never exceed max, otherwise PID could not steer.
 int basePwm() { return min(baseSpeed, maxSpeed) * 255 / 100; }
+
+// ---------------- Speed on curves (option P_CURVE_SLOW) ----------------
+// The further the line is from the center, the lower the PID cruising speed:
+//   |error| <= 0.5 (+/-500)   -> 100 % of base speed (dead band: noise ignored)
+//   |error| >= 2.5 (+/-2500)  -> P_CURVE_SPEED % of base speed
+//   in between                -> proportional.
+// The speed moves toward that target at a limited rate, measured in real
+// time (dt), not per loop pass: it slows quickly (full 0..100 % range in
+// 125 ms) and speeds up slowly (full range in 625 ms). While the line is
+// lost the speed never rises.
+const float CURVE_DEAD_BAND = 0.5f;          // error units (1.0 = one sensor = 1000)
+const float CURVE_FULL_ERROR = 2.5f;
+const float CURVE_SLOW_RATE = 8.0f;          // factor per second when slowing down
+const float CURVE_RECOVER_RATE = 1.6f;       // factor per second when speeding up
+const float CURVE_MAX_DT = 0.05f;            // ignore longer pauses (e.g. after a spin)
+float curveFactor = 1.0f;                    // 1.0 = full base speed
+
+void updateCurveFactor(float error, bool lineSeen, float dt) {
+  const float minFactor = params[P_CURVE_SPEED] / 100.0f;
+  float target = curveFactor;                  // line lost: hold
+  if (lineSeen) {
+    float t = (fabsf(error) - CURVE_DEAD_BAND) / (CURVE_FULL_ERROR - CURVE_DEAD_BAND);
+    t = constrain(t, 0.0f, 1.0f);
+    target = 1.0f - t * (1.0f - minFactor);
+  }
+  dt = constrain(dt, 0.0f, CURVE_MAX_DT);
+  if (target < curveFactor) curveFactor = max(target, curveFactor - CURVE_SLOW_RATE * dt);
+  else curveFactor = min(target, curveFactor + CURVE_RECOVER_RATE * dt);
+  curveFactor = constrain(curveFactor, minFactor, 1.0f);
+}
+
+// ---------------- Acceleration ramp (option P_ACCEL) ----------------
+// After START, a sharp-turn spin, a route turn / U-turn or a route wait, the
+// PID cruising speed restarts at 50 % of base and rises to 100 % in
+// P_ACCEL x 100 ms (time based, using the measured dt). It only limits
+// speeding UP the cruising speed: steering (PID correction), spins, route
+// turns, junction crossing and STOP are never ramped, and slowing down is
+// immediate (speed on curves does the smooth braking).
+// Cruising speed = base x min(curve factor, ramp factor): one limit, the lower wins.
+const float RAMP_START = 0.5f;
+float rampFactor = 1.0f;                     // 1.0 = no ramp limit
+
+void restartRamp() { rampFactor = params[P_ACCEL] ? RAMP_START : 1.0f; }
+
+void updateRamp(bool lineSeen, float dt) {
+  if (!lineSeen) return;                     // line lost: do not speed up
+  dt = constrain(dt, 0.0f, CURVE_MAX_DT);
+  const float rampS = params[P_ACCEL] * 0.1f;
+  rampFactor = min(1.0f, rampFactor + (1.0f - RAMP_START) / rampS * dt);
+}
 
 // ---------------- NVS blob definitions ----------------
 const uint32_t CAL_MAGIC = 0x4C465243;  // 'LFRC'
@@ -740,11 +829,15 @@ bool calibrationDataValid(const CalibrationRecord &r) {
   if (r.magic != CAL_MAGIC || r.version != STORAGE_VERSION) return false;
   if (r.checksum != checksum32(&r, offsetof(CalibrationRecord, checksum)))
     return false;
+  int active = 0;
   for (int s = 0; s < 8; ++s) {
     if (r.white[s] > 4095 || r.black[s] > 4095) return false;
-    if (channelOn(s) && (int)r.black[s] - (int)r.white[s] < MIN_CAL_RANGE) return false;
+    if (channelOn(s)) {
+      ++active;
+      if ((int)r.black[s] - (int)r.white[s] < MIN_CAL_RANGE) return false;
+    }
   }
-  return true;
+  return active > 0;
 }
 
 bool loadCalibration() {
@@ -821,6 +914,16 @@ void driveMotor(int in1, int in2, int pwmPin, int speed) {
   ledcWrite(pwmPin, abs(speed));
 }
 
+// Every motor command goes through here (PID, spins, route turns, calibration,
+// wheel test, start kick), so the wheel trim applies to all of them.
+// Order of limits for line following:
+//   cruising speed = base x min(curve factor, ramp factor)  (<= base <= max)
+//   PID adds the correction and clamps each wheel to +/- max speed,
+//   then the trim below scales each wheel.
+// So a trim ABOVE 100 % can push that wheel past "max speed" (up to full
+// PWM 255). Keep trims <= 100 % (lower the faster wheel) if max speed must be
+// a hard limit. The sharp-turn spin speed is its own setting and is not
+// limited by max speed either.
 void setMotors(int left, int right) {
   // Wheel balance: scale each motor so both wheels really turn at the same speed.
   left = constrain(left * (int)params[P_LEFT_TRIM] / 100, -255, 255);
@@ -844,9 +947,33 @@ void stopRobot() {
   lastEdge = 0;
   routeState = RS_FOLLOW;
   robotOn = false;
+  standaloneMode = false;
   pidLast = false;
   iTerm = 0.0f;
   setMotors(0, 0);
+}
+
+// One start path keeps BLE and BOOT starts behaviorally identical. The caller
+// chooses whether the BLE heartbeat is required for this run.
+bool startRobot(bool standalone) {
+  if (!calOk || calibrating || calibrationPending) return false;
+  if (pidDirty) savePID();
+  robotOn = true;
+  standaloneMode = standalone;
+  pidLast = false;
+  iTerm = 0.0f;
+  lastHeartbeatMs = millis();
+  lastUs = micros();
+  startPulseAtMs = millis();
+  startPulseActive = START_PULSE_MS > 0;
+  if (ruleFlags & RULE_ROUTE) routeReset();
+  resetCounters();
+  smoothReady = false;
+  curveFactor = 1.0f;          // speed on curves: start at full base speed
+  restartRamp();               // acceleration ramp: start at 50 % (if on)
+  lineInverted = params[P_INVERT_MODE] == 2;
+  if (startPulseActive) setMotors(maxPwm(), maxPwm());
+  return true;
 }
 
 // CRC8 (poly x^8 + x^2 + x + 1), initial value 0, no final XOR.
@@ -895,18 +1022,21 @@ void sendCalibrationFrame() {
 //    least P_REL_CONTRAST, so plain white floor (only noise) stays white and
 //    an all-dark junction / box stays dark.
 int smoothCal[8] = {0};
-bool smoothReady = false;            // cleared at START
 int lastProcessed[8] = {0};          // what the control loop used (shown in the app)
 int32_t lastProcessedPos = -1;
 
 void applySmoothing(int *v) {
   const int k = params[P_SMOOTH];
   if (k == 0 || !smoothReady) {
-    for (int s = 0; s < 8; ++s) smoothCal[s] = v[s];
+    for (int s = 0; s < 8; ++s) {
+      smoothCal[s] = sensorOn(s) ? v[s] : 0;
+      if (!sensorOn(s)) v[s] = 0;
+    }
     smoothReady = true;
     return;
   }
   for (int s = 0; s < 8; ++s) {
+    if (!sensorOn(s)) { smoothCal[s] = 0; v[s] = 0; continue; }
     smoothCal[s] += (v[s] - smoothCal[s]) / (k + 1);
     v[s] = smoothCal[s];
   }
@@ -930,6 +1060,7 @@ void linePosition(const int *v, int32_t &weighted, int32_t &total) {
   weighted = 0;
   total = 0;
   for (int s = 0; s < 8; ++s) {
+    if (!sensorOn(s)) continue;
     if (v[s] > 250) {
       weighted += (int32_t)(v[s] - 250) * s;
       total += v[s] - 250;
@@ -1048,6 +1179,9 @@ void readBluetooth() {
         (cmd == 26 && val != 0) ||
         (cmd == 27 && val != 0) ||
         (cmd == 28 && (val < 1 || val > 10))) {
+      // An unknown setting id must not leave the previous one selected,
+      // otherwise the following [24, value] would change the wrong setting.
+      if (cmd == 23) selectedParam = 0;
       BT.write(NAK);
       continue;
     }
@@ -1057,6 +1191,10 @@ void readBluetooth() {
       if (selectedParam < 1 || selectedParam > PARAM_COUNT ||
           val < PARAM_DEFS[selectedParam].minV || val > PARAM_DEFS[selectedParam].maxV) {
         BT.write(NAK);
+        continue;
+      }
+      if (selectedParam == P_SENSOR_OFF && val == 0xff) {
+        BT.write(NAK);  // at least one calibrated sensor must remain usable
         continue;
       }
       params[selectedParam] = (uint8_t)val;
@@ -1177,7 +1315,9 @@ void readBluetooth() {
       if (calibrating || calibrationPending) {
         BT.write(NAK);
       } else {
+        cancelBootRun();   // app calibration: never auto-start afterwards
         pendingCalMode = (uint8_t)val;
+        calibrationRequiresBle = true;
         calibrationPending = true;
         stopRobot();
         BT.write(ACK);
@@ -1186,6 +1326,7 @@ void readBluetooth() {
     }
 
     if (cmd == 7) {
+      cancelBootRun();   // STOP or START from the app wins over a pending BOOT run
       if (val == 0) {
         if (calibrating) calibrationAbort = true;  // cancel calibration
         stopRobot();
@@ -1193,25 +1334,7 @@ void readBluetooth() {
         sendStatusFrame(); // App already parses this: confirms motors DISARMED.
         Serial.println("BT STOP accepted; motor PWM = 0");
         if (pidDirty) savePID();
-      } else if (calOk && !calibrating && !calibrationPending) {
-        if (pidDirty) savePID();   // keep new settings even if motors cause a reset
-        robotOn = true;
-        pidLast = false;
-        iTerm = 0.0f;
-        lastHeartbeatMs = millis();
-        lastUs = micros();
-        startPulseAtMs = millis();
-        startPulseActive = START_PULSE_MS > 0;
-        if (ruleFlags & RULE_ROUTE) routeReset();
-        resetCounters();
-        smoothReady = false;   // smoothing starts fresh
-        lineInverted = params[P_INVERT_MODE] == 2;
-
-        // Drive both motors immediately, before the first QTR PID sample.
-        // Gives low-speed motors an initial kick against static friction.
-        if (startPulseActive) {
-          setMotors(maxPwm(), maxPwm());
-        }
+      } else if (startRobot(false)) {
         BT.write(ACK);
         sendStatusFrame(); // App already parses this: confirms START accepted.
         Serial.printf("BT START accepted: startup PWM=%d/%d, PID base=%d max=%d\n",
@@ -1265,6 +1388,9 @@ bool performCalibration(uint8_t mode) {
   int newWhite[8];
   int newBlack[8] = {0};
   bool aborted = false;
+  // A BOOT hold that started calibration is released before it becomes an
+  // emergency-cancel input. A later press always stops the calibration.
+  bool bootWasDown = digitalRead(USER_BOOT_GPIO) == LOW;
 
   if (!automatic) {
     uint32_t sum[8] = {0};
@@ -1272,6 +1398,14 @@ bool performCalibration(uint8_t mode) {
     uint32_t t0 = millis();
     Serial.println("Calibration (manual): keep all sensors on WHITE for 2 s");
     while ((uint32_t)(millis() - t0) < 2000U && !calibrationAbort) {
+      bool bootDown = digitalRead(USER_BOOT_GPIO) == LOW;
+      if (bootWasDown && !bootDown) bootWasDown = false;
+      if (!bootWasDown && bootDown) {
+        calibrationAbort = true;
+        bootSwallowPress = true;   // this press is used up: its release must not start a run
+      }
+      if (calibrationRequiresBle && !BT.isConnected()) calibrationAbort = true;
+      if (calibrationAbort) break;
       for (int s = 0; s < 8; ++s) sum[s] += (uint32_t)readRaw(QTR[s]);
       ++samples;
       readBluetooth();
@@ -1284,6 +1418,14 @@ bool performCalibration(uint8_t mode) {
     Serial.println("Calibration (manual): sweep all sensors over BLACK for 5 s");
     t0 = millis();
     while ((uint32_t)(millis() - t0) < 5000U && !calibrationAbort) {
+      bool bootDown = digitalRead(USER_BOOT_GPIO) == LOW;
+      if (bootWasDown && !bootDown) bootWasDown = false;
+      if (!bootWasDown && bootDown) {
+        calibrationAbort = true;
+        bootSwallowPress = true;   // this press is used up: its release must not start a run
+      }
+      if (calibrationRequiresBle && !BT.isConnected()) calibrationAbort = true;
+      if (calibrationAbort) break;
       for (int s = 0; s < 8; ++s) {
         int raw = readRaw(QTR[s]);
         if (raw > newBlack[s]) newBlack[s] = raw;
@@ -1296,7 +1438,7 @@ bool performCalibration(uint8_t mode) {
   } else {
     for (int s = 0; s < 8; ++s) newWhite[s] = 4095;
     const int pwm = autoCalSpeed * 255 / 100;
-    uint32_t durationMs = (uint32_t)autoCalSeconds * 1000U;
+    uint32_t durationMs = bootCalibration ? BOOT_CAL_MS : (uint32_t)autoCalSeconds * 1000U;
     if (mode == CAL_WIGGLE) {
       // Whole left-right cycles only, so the robot ends back where it started.
       uint32_t cycles = (durationMs + WIGGLE_HALF_MS) / (2U * WIGGLE_HALF_MS);
@@ -1310,7 +1452,14 @@ bool performCalibration(uint8_t mode) {
     while (true) {
       uint32_t t = millis() - t0;
       if (t >= durationMs) break;
-      if (calibrationAbort || !BT.isConnected()) { aborted = true; break; }
+      bool bootDown = digitalRead(USER_BOOT_GPIO) == LOW;
+      if (bootWasDown && !bootDown) bootWasDown = false;
+      if (!bootWasDown && bootDown) {
+        calibrationAbort = true;
+        bootSwallowPress = true;   // this press is used up: its release must not start a run
+      }
+      if (calibrationRequiresBle && !BT.isConnected()) calibrationAbort = true;
+      if (calibrationAbort) { aborted = true; break; }
       int dir = 1;  // +1 = turn right (clockwise), -1 = turn left
       if (mode == CAL_WIGGLE) {
         // right for half a swing, then alternate full swings left/right
@@ -1334,6 +1483,7 @@ bool performCalibration(uint8_t mode) {
     stopRobot();
     calOk = hadCalibration;  // white[]/black[] were never touched
     calibrating = false;
+    calibrationRequiresBle = false;
     showLED(hadCalibration ? 0 : 40, hadCalibration ? 40 : 15, 0);
     Serial.println("Calibration cancelled; previous calibration kept");
     BT.write(hadCalibration ? CAL_LOADED : CAL_FAILURE);
@@ -1378,32 +1528,98 @@ bool performCalibration(uint8_t mode) {
     if (telemetryEnabled) sendStatusFrame();
   }
   calibrating = false;
+  calibrationRequiresBle = false;
   lastUs = micros();
   return good;
 }
 
-// Hold BOOT after startup to force recalibration, no app update required.
-// Do not hold BOOT through reset/power-up; that enters flash download mode.
-void checkBootButton() {
-  static bool previouslyDown = false;
-  static bool triggered = false;
-  static uint32_t pressedAt = 0;
+// The app took control (STOP, START or calibrate): forget a pending BOOT run.
+void cancelBootRun() {
+  if (bootCalibrateAtMs != 0) {
+    Serial.println("BOOT run cancelled by the app");
+    // Leave the orange "about to calibrate" colour: show the calibration state again.
+    if (calOk) showLED(0, 40, 0);
+    else showLED(40, 15, 0);
+  }
+  bootCalibrateAtMs = 0;
+  startAfterCalibration = false;
+  bootCalibration = false;
+}
 
-  bool down = (digitalRead(USER_BOOT_GPIO) == LOW);
-  if (down && !previouslyDown) {
-    pressedAt = millis();
-    triggered = false;
-    stopRobot();  // immediate stop, even for a short press
+// BOOT button = phone-free plan B (do not hold BOOT through reset/power-up:
+// that enters flash download mode).
+//   Robot stopped : press + release -> after 1 s, 5 s wiggle calibration on
+//                   the line, then it follows the line with the saved PID.
+//                   If calibration fails it uses the saved calibration (if
+//                   "keep previous calibration" is on), otherwise it stays off.
+//   Running, calibrating or waiting to start: press -> STOP at once.
+// Such a run does not need the app heartbeat; the app STOP still works.
+//
+// Contact bounce (the button switching on/off for a few ms) is handled so
+// that one press is always exactly one action:
+//   - STOP acts on the FIRST contact (no delay). The rest of that press, its
+//     bounces and its release are ignored until BOOT has been released for
+//     BOOT_DEBOUNCE_MS (bootSwallowPress), so stopping never re-starts a run.
+//   - Starting needs a press and a release that each stay stable for
+//     BOOT_DEBOUNCE_MS.
+void checkBootButton() {
+  static bool rawPrev = false;         // last raw reading
+  static uint32_t rawSinceMs = 0;      // when the raw reading last changed
+  static bool stableDown = false;      // debounced state (start logic only)
+  static bool armed = false;           // a stable press began while idle: start on release
+  static uint32_t swallowUpSinceMs = 0;
+
+  const uint32_t now = millis();
+  const bool raw = (digitalRead(USER_BOOT_GPIO) == LOW);
+  if (raw != rawPrev) { rawPrev = raw; rawSinceMs = now; }
+  const bool rawStable = (uint32_t)(now - rawSinceMs) >= BOOT_DEBOUNCE_MS;
+
+  const bool busy = robotOn || calibrating || calibrationPending || bootCalibrateAtMs != 0 ||
+                    straightTestEndMs != 0;
+  if (raw && busy && !bootSwallowPress) {
+    bootCalibrateAtMs = 0;
+    startAfterCalibration = false;
+    bootCalibration = false;
+    if (calibrationPending && !calibrating) calibrationPending = false;
+    stopRobot();                         // immediate stop (calibration aborts itself)
+    showLED(40, 0, 0);
+    Serial.println("BOOT: STOP");
+    sendStatusFrame();
+    bootSwallowPress = true;             // ignore the rest of this press
   }
-  if (down && !triggered && !calibrating &&
-      (uint32_t)(millis() - pressedAt) >= BOOT_HOLD_MS) {
-    triggered = true;
-    pendingCalMode = CAL_MANUAL;
+  if (bootSwallowPress) {
+    // Released continuously for the debounce time (measured here, so a stale
+    // timer from before a blocking calibration cannot end it early).
+    if (raw) swallowUpSinceMs = 0;
+    else if (swallowUpSinceMs == 0) swallowUpSinceMs = (now == 0) ? 1 : now;
+    else if ((uint32_t)(now - swallowUpSinceMs) >= BOOT_DEBOUNCE_MS) {
+      bootSwallowPress = false;
+      swallowUpSinceMs = 0;
+    }
+    stableDown = false;
+    armed = false;
+    return;
+  }
+  if (rawStable && raw != stableDown) {
+    stableDown = raw;
+    if (stableDown) {
+      armed = true;                      // idle here (a busy press is swallowed above)
+    } else if (armed) {
+      armed = false;
+      bootCalibrateAtMs = now + BOOT_START_DELAY_MS;
+      if (bootCalibrateAtMs == 0) bootCalibrateAtMs = 1;
+      showLED(40, 20, 0);                // ORANGE: about to calibrate
+      Serial.println("BOOT: calibrating in 1 s, then following the line (press BOOT to stop)");
+    }
+  }
+  if (bootCalibrateAtMs != 0 && (int32_t)(millis() - bootCalibrateAtMs) >= 0) {
+    bootCalibrateAtMs = 0;
+    pendingCalMode = CAL_WIGGLE;
+    calibrationRequiresBle = false;
+    bootCalibration = true;
+    startAfterCalibration = true;
     calibrationPending = true;
-    stopRobot();
   }
-  if (!down) triggered = false;
-  previouslyDown = down;
 }
 
 void setup() {
@@ -1583,7 +1799,7 @@ void routeNextStep(bool straightAhead) {
 // Junctions come from the shape detector (updateJunction, run just before).
 bool routeStep(const int *cal, int32_t total) {
   bool d[8];
-  for (int s = 0; s < 8; ++s) d[s] = cal[s] > EDGE_THRESHOLD;
+  for (int s = 0; s < 8; ++s) d[s] = sensorOn(s) && cal[s] > EDGE_THRESHOLD;
   const bool center = d[3] || d[4];
   const int l1 = workingSensor(0, 1), r1 = workingSensor(7, -1);
   const bool leftSide = d[l1] && d[workingSensor(l1 + 1, 1)];
@@ -1644,6 +1860,7 @@ bool routeStep(const int *cal, int32_t total) {
     case RS_TURN_FIND:
       if (center) {
         lastSeenSide = (float)turnDir;
+        restartRamp();                  // route turn / U-turn done: accelerate again
         routeBackToFollow();
         return false;
       }
@@ -1660,6 +1877,7 @@ bool routeStep(const int *cal, int32_t total) {
         Serial.printf("Route step %d/%d: U-turn\n", routeIdx, routeLen);
         routeStartTurn(1, true);
       } else {
+        restartRamp();                  // standing still after the wait
         routeBackToFollow();
       }
       return true;
@@ -1747,6 +1965,8 @@ void resetCounters() {
   lastJunctionType = JT_NONE;
   irEdge = 0;
   sharpIrEdge = 0;
+  irLeftRose = irRightRose = false;        // detections from while it was stopped
+  cycleIrLeftRose = cycleIrRightRose = false;
 }
 
 // 0 stopped, 1/2 sharp turn L/R, 3/4 IR turn L/R, 5/6 route turn L/R,
@@ -1841,7 +2061,10 @@ void updateInversion(const int *cal) {
     if (cal[s] > EDGE_THRESHOLD) dark++;
     else light++;
   }
-  const bool pattern = dark >= params[P_INVERT_DARK] && light >= 1;
+  const int active = workingCount();
+  if (active < 2) return;
+  const int requiredDark = min((int)params[P_INVERT_DARK], active - 1);
+  const bool pattern = dark >= requiredDark && light >= 1;
   const uint32_t now = millis();
   if (!pattern) { invertPatternSinceMs = 0; return; }
   if (invertPatternSinceMs == 0) invertPatternSinceMs = now;
@@ -1912,7 +2135,7 @@ void updateJunction(const int *cal) {
   const int thr = EDGE_THRESHOLD;
   bool d[8];
   int dark = 0;
-  for (int i = 0; i < 8; ++i) { d[i] = cal[i] > thr; if (d[i]) dark++; }
+  for (int i = 0; i < 8; ++i) { d[i] = sensorOn(i) && cal[i] > thr; if (d[i]) dark++; }
   const bool center = d[3] || d[4];
   const int l1 = workingSensor(0, 1), l2 = workingSensor(l1 + 1, 1);    // outermost working
   const int r1 = workingSensor(7, -1), r2 = workingSensor(r1 - 1, -1);
@@ -2028,9 +2251,11 @@ void startPivot(int8_t dir, uint8_t source) {
 bool edgeTurnRules(const int *cal, int32_t weighted, int32_t total) {
   (void)cal;
   const bool sharpOn = (ruleFlags & RULE_SHARP_TURN) != 0;
-  const bool irOn = false;   // separate IR turn rule removed: the IR now only guides the sharp turn
-  const bool leftRose = irLeftRose, rightRose = irRightRose;
-  irLeftRose = irRightRose = false;
+  // The separate IR turn rule was removed on purpose (the app no longer has
+  // it). The IR now only guides the sharp turn (P_SHARP_USE_IR). Kept off
+  // even if an old saved rule byte still has bit 3 set.
+  const bool irOn = false;
+  const bool leftRose = cycleIrLeftRose, rightRose = cycleIrRightRose;
   if (!sharpOn && !irOn) { pivotDir = 0; return false; }
 
   const bool seen = total > 0;
@@ -2060,6 +2285,7 @@ bool edgeTurnRules(const int *cal, int32_t weighted, int32_t total) {
       sharpIrEdge = 0;
       pidLast = false;   // no derivative kick when PID restarts
       iTerm = 0.0f;
+      restartRamp();     // spin done: accelerate again (if the ramp is on)
       return false;
     }
     const int speedPct = pivotSource == SRC_IR ? params[P_IR_SPEED] : pivotSpeed;
@@ -2126,7 +2352,7 @@ void loop() {
   if (BT.takeLinkDropped()) {
     telemetryEnabled = false;
     if (straightTestEndMs != 0) { straightTestEndMs = 0; setMotors(0, 0); }
-    if (REQUIRE_APP_HEARTBEAT && robotOn) {
+    if (REQUIRE_APP_HEARTBEAT && robotOn && !standaloneMode) {
       stopRobot();
       Serial.println("Safety stop: BLE connection lost");
     } else {
@@ -2137,7 +2363,7 @@ void loop() {
   checkBootButton();
   sendSensorFrameIfDue();
 
-  if (REQUIRE_APP_HEARTBEAT && robotOn &&
+  if (REQUIRE_APP_HEARTBEAT && robotOn && !standaloneMode &&
       (uint32_t)(millis() - lastHeartbeatMs) > HEARTBEAT_TIMEOUT_MS) {
     stopRobot();
     BT.write(HEARTBEAT_TIMEOUT_REPLY);
@@ -2147,8 +2373,25 @@ void loop() {
 
   if (calibrationPending) {
     performCalibration(pendingCalMode);
-    // Deliberately remain stopped, even when WAIT_FOR_APP is false.
+    // Deliberately remain stopped, even when WAIT_FOR_APP is false,
+    // unless this was a BOOT run (phone-free plan B).
     stopRobot();
+    // BOOT held right now (it cancelled the calibration, or was pressed just as
+    // it ended): treat it as STOP and ignore it until released.
+    const bool bootHeld = digitalRead(USER_BOOT_GPIO) == LOW;
+    if (bootHeld) bootSwallowPress = true;
+    const bool bootRun = startAfterCalibration;
+    startAfterCalibration = false;
+    bootCalibration = false;
+    if (bootRun) {
+      if (!calibrationAbort && !bootHeld && startRobot(true)) {
+        Serial.println("BOOT run: following the line (press BOOT to stop)");
+      } else {
+        showLED(40, 0, 0);
+        Serial.println((calibrationAbort || bootHeld) ? "BOOT run cancelled" : "BOOT run: no valid calibration, not started");
+      }
+      sendStatusFrame();
+    }
     return;
   }
 
@@ -2189,6 +2432,10 @@ void loop() {
   if ((uint32_t)(nowUs - lastUs) < CONTROL_PERIOD_US) return;
   float dt = (uint32_t)(nowUs - lastUs) * 1.0e-6f;
   lastUs = nowUs;
+  controlCycle++;
+  cycleIrLeftRose = irLeftRose;      // IR detections belong to this cycle only
+  cycleIrRightRose = irRightRose;
+  irLeftRose = irRightRose = false;
 
   int calibrated[8];
   int32_t weighted = 0, total = 0;
@@ -2213,6 +2460,10 @@ void loop() {
   if (ruleFlags & RULE_ROUTE) {
     if (routeStep(calibrated, total)) return;   // route engine drives this cycle
     if (!robotOn) return;                       // route finished or stopped
+    // A sharp curve that does not form a recognised route junction still
+    // needs the same recovery available in normal line-following mode.
+    if (routeState == RS_FOLLOW && !jActive &&
+        edgeTurnRules(calibrated, weighted, total)) return;
     if (deadEndRule(weighted, total)) return;   // line ended
   } else {
     if (routeState != RS_FOLLOW && routeState != RS_JUNCTION) {
@@ -2233,16 +2484,57 @@ void loop() {
     iTerm = 0.0f;               // prevent windup while line is lost
   }
 
-  if (!pidLast) lastError = error;  // no derivative spike on START
+  // Derivative restarts with no kick (always, whatever the D filter) when:
+  //  - PID starts: START, after a spin or route turn (pidLast false);
+  //  - the line is lost or found again: the error jumps to / from the
+  //    +/-3.5 search value, which is not a real movement of the line;
+  //  - PID did not run in the previous cycle (a rule drove the motors), so
+  //    lastError is old and does not belong to this dt.
+  const bool lineSeen = total > 0;
+  if (!pidLast || lineSeen != pidLineSeen || pidCycle + 1 != controlCycle) {
+    lastError = error;
+    dTerm = 0.0f;
+  }
+  pidLineSeen = lineSeen;
+  pidCycle = controlCycle;
   if (Ki == 0.0f) iTerm = 0.0f;
   else if (total > 0) iTerm = constrain(iTerm + Ki * error * dt, -40.0f, 40.0f);
 
-  float correction = Kp * error + iTerm + Kd * (error - lastError) / dt;
+  // Same PID formula and gains; D filter Off = the raw derivative as before.
+  // Light / Medium: first-order low-pass with time constant tau, computed
+  // from the measured dt (alpha = dt / (tau + dt)), so it does not depend on
+  // the loop always taking 5 ms.
+  const float rawD = (error - lastError) / dt;
+  const uint8_t dFilter = min((int)params[P_D_FILTER], 2);
+  if (dFilter == 0) {
+    dTerm = rawD;
+  } else {
+    const float tau = D_FILTER_TAU[dFilter];
+    dTerm += (dt / (tau + dt)) * (rawD - dTerm);
+  }
+  float correction = Kp * error + iTerm + Kd * dTerm;
   lastError = error;
   pidLast = true;
 
   const int MAX_PWM = maxPwm();    // speeds can change live from the app
-  const int BASE_PWM = basePwm();
+  // Cruising speed: base x the lower of the curve factor and the ramp factor.
+  // Both are <= 1, so it is never above base (and so never above max).
+  // Both options off = exactly the old fixed base speed.
+  int BASE_PWM = basePwm();
+  float cruise = 1.0f;
+  if (params[P_CURVE_SLOW]) {
+    updateCurveFactor(error, lineSeen, dt);
+    cruise = curveFactor;
+  } else {
+    curveFactor = 1.0f;
+  }
+  if (params[P_ACCEL]) {
+    updateRamp(lineSeen, dt);
+    cruise = min(cruise, rampFactor);
+  } else {
+    rampFactor = 1.0f;
+  }
+  if (params[P_CURVE_SLOW] || params[P_ACCEL]) BASE_PWM = (int)lroundf(BASE_PWM * cruise);
   correction = constrain(correction, (float)(-2 * MAX_PWM),
                          (float)(2 * MAX_PWM));
   int left = BASE_PWM + (int)correction;

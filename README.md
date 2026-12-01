@@ -1,71 +1,149 @@
-# LineForge LFR v1.1.0 — ESP32-S3 / HC-06 / QTR-8A
+# LineForge LFR — ESP32-S3 / BLE / QTR-8A
 
-Native Android (Java) Bluetooth Classic SPP controller + ESP32-S3 firmware. The application talks to an **HC-06** at **9600 baud**. No BLE or internet connection is required.
+Native Android (Java, no third-party libraries) controller plus ESP32-S3 firmware for a line-following robot with a QTR-8A analog sensor array, two side IR sensors and a TB6612FNG motor driver.
 
-## What changed in v1.1.0
+The phone talks to the ESP32-S3's **built-in Bluetooth Low Energy** using the Nordic UART Service. No HC-05/HC-06 module and no internet connection are needed.
 
-- **Live animated 8-channel QTR-8A sensor strip**, updated about **8 times per second**, even with motors STOPPED. Bar height follows the calibrated sensor's black-line reflectance; the glowing marker estimates line position. While calibrating, the bars show raw ADC signals.
-- **Reliable, checksum-validated telemetry**. Garbage/boot-log bytes and incomplete packets are discarded, and CRC failures are counted, rather than reporting every byte as an error. The Bluetooth SPP byte stream is **not** assumed to preserve packet boundaries.
-- **START confirmation**. The app now says START SENT until the ESP32 returns an authenticated status packet. Motor heartbeat continues during this pending state; failure to confirm is reported.
-- **READ SAVED QTR CALIBRATION** shows the eight stored white/black ADC reference pairs (saved in ESP32 NVS).
-- **READ FROM ROBOT** retrieves all six PID numerator/divider fields from ESP32 RAM/NVS, along with the true motor and calibration status.
-- Firmware uses **Serial0** (UART0) on native ESP32-S3 **RX GPIO44, TX GPIO43**. Keep **USB CDC On Boot = Enabled** so Serial Monitor stays on USB; all the other original GPIOs remain unchanged.
-- PID changes are saved to NVS when motors are stopped (no flash stalls while driving); calibration is saved after successful recalibration.
-- **GitHub Actions** tests the protocol, builds APK and automatically attaches both the APK and matching firmware to a preview/stable GitHub Release.
+## Features
 
-## Upload and build
+- **BLE connection:** scan, connect and automatic reconnect to `ESP32-S3 Line Follower`.
+- **Live sensors:** the 8 QTR bars, line position (0 left · 3500 centre · 7000 right) and motor power, about 8 times per second.
+- **PID and speed:** live PID tuning, base and max speed, all saved on the robot (NVS).
+- **Speed on curves (off by default):** the PID cruising speed drops smoothly as the line moves off-centre, down to a set % of base speed, and returns on straights.
+- **D filter (off by default):** Off / Light / Medium smoothing of the derivative part only. Independently of it, the derivative restarts without a kick when the line is lost or found again.
+- **Acceleration (off by default):** after START, a sharp turn, a route turn or a wait, the cruising speed starts at 50 % and reaches full base speed in the set time. Steering, turns and STOP are never slowed. With speed on curves, the lower of the two limits is used.
+- **Wheel balance:** a separate left and right motor trim, plus a 2-second "drive straight" test.
+- **Calibration:** manual, auto spin or auto wiggle. The saved calibration is reused at power-on, and the previous one is kept if a new calibration fails.
+- **Sensors in use:** switch off a broken QTR sensor; it is then ignored everywhere.
+- **Uneven floor:** relative black (stretches each reading from lightest to darkest) and smoothing, so the line stays visible when the sensor height changes.
+- **Sharp turn recovery:** uses the QTR edge, optionally helped by the side IR sensors. The spin always ends with the QTR.
+- **Junction detection:** T, left T, right T, cross, corners and boxes, with optional IR confirmation and look-ahead. Each type has its own counter in the app.
+- **Competition route:** programmable steps (left, right, straight, U-turn, wait with blue or green LED, finish), used only at junctions and boxes. Corners and curves are followed automatically.
+- **When the line ends:** U-turn (default), stop, next route step, or off.
+- **White line on black floor:** normal, auto-detect or always inverted.
+- **Live rule status:** what the robot is doing now and why, also written to the Log.
+- **Plan B without a phone:** the BOOT button calibrates and starts the robot, and stops it.
 
-1. Unzip the project. **Copy the contents of `LineForge_LFR` into the ROOT of your GitHub repository**, so that `app/`, `build.gradle`, `settings.gradle`, `.github/workflows/build-apk.yml`, `tests/`, and `ESP32S3_LFR_BT_NVS_LineForge_v2/` are at the top level. Preserve `.github` (hidden on some file managers).
-2. Commit and push to `main`. GitHub Actions → Build and Release LineForge v1.1 APK will build, test and publish a `build-N` preview Release. Or push a tag like `v1.1.0` to publish a versioned Release.
-3. Download the APK under GitHub **Releases** → latest preview (or v1.1.0). The APK is created by GitHub Actions, **not included in this source ZIP**.
-4. Flash `ESP32S3_LFR_BT_NVS_LineForge_v2/ESP32S3_LFR_BT_NVS_LineForge_v2.ino` using Arduino-ESP32 3.x, board **ESP32S3 Dev Module**, **USB CDC On Boot: Enabled**, monitor 115200 USB.
-5. Pair HC-06 via Android Bluetooth settings; open the app, connect and check that both **PID status** and **moving eight sensor bars** appear. Use READ SAVED QTR CALIBRATION to verify saved min/max. Test START with wheels raised.
+## Build and install
 
-**Signing note:** the workflow currently builds **debug-signed** APKs. GitHub's ephemeral runners may generate different debug keys. Android may refuse to update an older APK; uninstalling the old app may be necessary. A permanent release signing key is the next step for seamless upgrades. Keep app settings backed up as uninstalling deletes the phone app's local settings; the ESP32 NVS data is unaffected.
+**App (APK).** GitHub Actions (`.github/workflows/build-apk.yml`) runs the protocol test, builds the APK and publishes it with the firmware as a GitHub Release:
+- A push to `main` creates a preview Release `build-N`, where N is the next number.
+- A tag like `v1.2.0` creates a versioned Release.
 
-## Hardware checklist
+Download the APK from **Releases**. The workflow builds debug-signed APKs, so Android may refuse to update over an older install. If so, uninstall the old app first; the robot's saved settings are not affected.
 
-- HC-06 TX → **ESP32-S3 GPIO44 RX**, HC-06 RX ← **GPIO43 TX**, GND common. HC-06 serial configured at 9600 baud (8N1).
-- HC-06 logic supply: regulated 3.3 V after regulator bypass; do not put 5 V onto the bypassed module.
-- TB6612FNG `STBY` HIGH, `VCC` 3.3 V, `VM` motor supply, common GND. GPIOs motor A: AIN1 42, AIN2 41, PWMA 21; motor B: BIN1 40, BIN2 39, PWMB 47.
-- QTR-8A ADC outputs must remain within the ESP32-S3's safe input voltage. Supply QTR at 3.3 V or adapt its outputs safely.
-- If strange bytes persist, check UART baud, module power, common ground, wiring, and **whether the ESP32 resets when motors engage**. Framing can detect/recover from corruption; it cannot correct an unstable electrical supply.
+**Firmware.** Flash `ESP32S3_LFR_BT_NVS_LineForge_v2/ESP32S3_LFR_BT_NVS_LineForge_v2.ino` with Arduino-ESP32 core 3.x:
+- Board: **ESP32S3 Dev Module**
+- **USB CDC On Boot: Enabled**
+- Serial monitor: 115200 baud over USB
 
-## Bluetooth protocol
+**First run:**
+1. Switch the robot on, open the app and tap **Scan**. You don't need to pair in Android settings first.
+2. Calibrate on the **Calibrate** tab.
+3. With the wheels lifted, test **START** and **STOP**.
+4. On the **Drive** tab, use **Drive straight 2 s** to balance the wheels.
 
-Inbound, existing two-byte binary commands remain compatible:
+## Plan B: running without the phone
 
-| Command | Value | Meaning |
-|---|---|---|
-| 1 / 2 | 0–255 / 0–4 | Kp numerator / divider |
-| 3 / 4 | 0–255 / 0–4 | Ki numerator / divider |
-| 5 / 6 | 0–255 / 0–4 | Kd numerator / divider |
-| 7 | 0 or 1 | STOP / START |
-| 8 | 1 | QTR recalibration (2s white then 5s sweep) |
-| 9 | 0 | PID and motor status request |
-| 10 | 1 | Heartbeat every 600 ms while running |
-| 11 | 0 or 1 | Disable / enable 8Hz telemetry; enabling refreshes a four-second lease |
-| 12 | 0 | Read NVS white/black calibration arrays |
+1. Put the robot on the line, centred.
+2. Press and release **BOOT**. The LED turns orange, and after 1 s the robot wiggles left and right for 5 s to calibrate.
+3. It then follows the line by itself, using the PID, speed and rules saved on the robot.
 
-The phone sends `[11,1]` about every 1.8 seconds to keep telemetry enabled. The previous commands 1–10 still work if your original app is used without enabling telemetry. START is refused by firmware if calibration is invalid or in progress.
+**Press BOOT again at any time to stop.** This works during the countdown, the calibration and the run. The stop acts on the first contact; button bounce is filtered, so one press is always exactly one action.
 
-**Framed ESP32 → phone replies** (used after `[11,1]`):
+- **No app needed:** a BOOT run doesn't require the app's heartbeat. If the app is connected, its STOP or START cancels a waiting BOOT run.
+- **If calibration fails:** the robot uses the saved calibration when "keep previous calibration" is on. Otherwise the LED turns red and it doesn't start.
+- **Don't hold BOOT** while switching on or pressing RESET; that enters upload mode.
 
-`A5 5A TYPE LEN SEQ PAYLOAD CRC8`
+## Hardware and pins
 
-CRC8 polynomial `0x07`, initial `0x00`, no reflection or final XOR, calculated over TYPE, LEN, SEQ and PAYLOAD. A frame is at most **54 bytes** including headers/CRC; status frame 14 bytes; telemetry frame **19 bytes**, sent at 8Hz (~152 bytes/sec UART payload). This is comfortably below ~960 bytes/sec available with UART 9600, 8N1, subject to radio and scheduling overhead. No individual message exceeds 256 bytes.
-
-| Packet type | Data |
+| Part | GPIO |
 |---|---|
-| `0x51` | 8 bytes: Kp num, Kp div, Ki num, Ki div, Kd num, Kd div, flags, reserved. Flags bit 0 calibration ready, bit 1 motors running, bit 2 calibrating. |
-| `0x52` | 13 bytes: sensor levels S1–S8 (8× uint8, 0 white/255 black); line position uint16 little-endian (0–7000; 0xFFFF=line lost); flags; signed left/right PWM percentage int8. |
-| `0x53` | 32 bytes: for each of eight sensors, `uint16 LE white`, `uint16 LE black`. |
+| Left motor (TB6612 A): AIN1, AIN2, PWMA | 42, 41, 21 |
+| Right motor (TB6612 B): BIN1, BIN2, PWMB | 40, 39, 47 |
+| QTR-8A S1…S8 (analog) | 7, 15, 16, 17, 18, 8, 9, 10 |
+| Side IR left / right (digital, HIGH = black) | 14 / 4 |
+| RGB status LED | 48 (use 38 on DevKitC-1 v1.1) |
+| BOOT button | 0 |
 
-Legacy replies accepted: `0x06` ACK, `0x15` NAK, `0xC0` calibration failure, `0xC1` calibration success, `0xC2` NVS calibration loaded, `0xD1` heartbeat timeout; legacy 9-byte `0xD0` status frame accepted too.
+**Mirrored mounting (handled in software).** On this robot the QTR array is mounted mirrored and the motor channels are swapped. The settings `P_SENSOR_FLIP` and `P_MOTOR_SWAP` (both on by default) correct this, so in the app **S1 = the robot's left** and "left motor" = the left wheel.
 
-## Limitations
+**Motor limits.** For line following the cruising speed is base × min(curve factor, ramp factor), so never above base. The PID correction is added and each wheel is clamped to max speed, then the wheel trim scales each wheel. A trim **above 100 %** can therefore push that wheel past max speed, so keep trims ≤ 100 % (lower the faster wheel) if max speed must be a hard limit. The sharp-turn spin speed is its own setting and is not limited by max speed.
 
-- **No real hardware or full Android SDK build was available here.** The ESP32 sketch was syntax-checked using interface stubs, and the Android source was Java-compiled using API interface stubs. Actual Arduino IDE compilation and GitHub Actions `:app:assembleDebug` are still required. Protocol parser tests passed.
-- A Bluetooth connection to HC-06 alone does **not** mean ESP32 UART responses are valid. If sensor/status frames never arrive, check the electrical UART path and 9600 baud; do not trust the START button as proof of motor activation.
-- The command side retains the original 2-byte format for backward compatibility; it has no checksum. Only the **new outgoing telemetry/status frames** have CRC8 error detection. For more fault-tolerant competition use, a later protocol version should frame and acknowledge commands too.
-- Robot control is safety-oriented: STOP when app leaves foreground; firmware also has 2.5s heartbeat timeout. These protections do not replace a physical motor power cutoff.
+**Electrical checklist:**
+- Power the QTR-8A at 3.3 V so its outputs never exceed the ESP32-S3's input range.
+- Hold TB6612FNG `STBY` HIGH and use a common ground for everything.
+- If the app warns about a **brownout restart**, the battery voltage dropped when the motors started. Charge the battery, add a large capacitor, or power the ESP32 separately.
+
+**RGB LED colours:**
+
+| Colour | Meaning |
+|---|---|
+| Green | Calibrated |
+| Orange | Not calibrated yet, or a BOOT run is about to start |
+| White | Calibrating |
+| Red | Calibration failed, or stopped from BOOT |
+
+## BLE protocol
+
+- **Nordic UART Service:** `6E400001-B5A3-F393-E0A9-E50E24DCCA9E`
+  - RX `6E400002-…`: the phone writes commands here.
+  - TX `6E400003-…`: the robot notifies replies here.
+- **Commands** from the phone are always **2 binary bytes**: `[command, value]`.
+
+| Cmd | Value | Meaning |
+|---|---|---|
+| 1 / 2 | 0–255 / 0–4 | Kp numerator / decimal divider |
+| 3 / 4 | 0–255 / 0–4 | Ki numerator / decimal divider |
+| 5 / 6 | 0–255 / 0–4 | Kd numerator / decimal divider |
+| 7 | 0 / 1 | STOP / START |
+| 8 | 1 / 2 / 3 | Calibrate: manual / auto spin / auto wiggle |
+| 9 | 0 | Status request |
+| 10 | 1 | Heartbeat (every 600 ms while running; robot stops after 2.5 s without one) |
+| 11 | 0 / 1 | Telemetry off / on (4 s lease, refreshed by the app) |
+| 12 | 0 | Read saved calibration |
+| 13 / 14 | 0–100 | Base / max speed % |
+| 15 / 16 | 1–10 s / 10–100 % | Auto-calibration time / speed |
+| 17 | bits | Rules: bit 0 sharp turn, bit 1 keep previous calibration, bit 2 route mode |
+| 18 | 10–100 | Sharp-turn spin speed % |
+| 19 | 0 | Load the calibration saved in NVS |
+| 20 / 21 | n / step | Route upload: length, then each step (`action << 4 \| seconds`) |
+| 22 | value | Turn delay, value × 10 ms |
+| 23 / 24 | id / value | Select a setting / set it (settings table in the firmware, ids 1–41; 38 = speed on curves, 39 = curve speed %, 40 = D filter, 41 = acceleration × 100 ms). The app only writes ids the robot reported in frame 0x54 |
+| 26 | 0 | Send all settings (frame 0x54) |
+| 27 | 0 | Reset counters |
+| 28 | 1–10 | Wheel-balance test: drive straight for N seconds |
+
+**Single-byte replies:**
+
+| Byte | Meaning |
+|---|---|
+| `0x06` / `0x15` | ACK / NAK |
+| `0xC1` / `0xC0` | Calibration OK / failed |
+| `0xC2` | Saved calibration loaded |
+| `0xD1` | Heartbeat timeout stop |
+| `0xE1` | Route finished |
+| `0xE0` | Route turn failed |
+| `0xE2` | Line ended: stopped |
+
+The legacy 9-byte `0xD0` status reply is still sent when telemetry is off.
+
+**Framed replies.** Format: `A5 5A TYPE LEN SEQ PAYLOAD CRC8`. The CRC8 uses polynomial `0x07`, initial value 0, and covers TYPE through PAYLOAD.
+
+| Type | Payload |
+|---|---|
+| `0x51` status (14 B) | Six PID fields; flags; reset reason (9 = brownout); base %; max %; rule flags; spin %; route length; turn delay / 10 |
+| `0x52` sensors (16 B) | S1–S8 (0 white…255 black); position u16 LE (`0xFFFF` = lost); flags; L% and R% (int8); route index; route length; route state |
+| `0x53` calibration (32 B) | White and black u16 LE for each sensor |
+| `0x54` settings | One byte per setting id, starting at 1 |
+| `0x55` counters (18 B) | IR-L u16; IR-R u16; junctions; left turns; right turns; gaps; IR/inverted flags; inversions; last junction type; junction sequence; current activity; turn memory; T; left T; right T; cross |
+
+## Tests
+
+`tests/ProtocolSelfTest.java` checks the frame parser: garbage recovery, CRC failures, fragmented BLE chunks, telemetry, calibration, settings and counters frames. It runs in GitHub Actions before the APK build.
+
+## Safety and limitations
+
+- The app sends STOP when it leaves the foreground. The firmware stops if the BLE link drops or heartbeats stop, except during a BOOT run.
+- Neither of these replaces a physical motor power switch.
+- Junction, sharp-turn and uneven-floor behaviour depend on your track, speed and sensor height. Tune them on the real track.

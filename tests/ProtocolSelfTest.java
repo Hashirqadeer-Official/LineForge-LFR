@@ -46,6 +46,23 @@ public class ProtocolSelfTest {
     int before=c.types.size();
     for(int i=0;i<both.length;i+=20){int n=Math.min(20,both.length-i);p.feed(Arrays.copyOfRange(both,i,i+n),n);}
     yes(c.types.size()==before+2 && c.types.contains(Protocol.PARAMS) && c.types.contains(Protocol.COUNTERS),"settings/counters frames not decoded");
-    System.out.println("PASS: garbage recovery, CRC failure, fragmented stream, 19B telemetry, 32B calibration, legacy status, ACKs");
+    // Full 41-setting frame (firmware with D filter + acceleration) and the 18-byte counters frame.
+    byte[] params41=new byte[41];for(int i=0;i<41;i++)params41[i]=(byte)i;
+    byte[] f41=Protocol.frame(Protocol.PARAMS,12,params41);
+    yes(params41.length<=Protocol.MAX_PAYLOAD,"41 settings must fit one frame");
+    before=c.types.size();
+    for(int i=0;i<f41.length;i+=20){int n=Math.min(20,f41.length-i);p.feed(Arrays.copyOfRange(f41,i,i+n),n);}
+    byte[] cnt18=Protocol.frame(Protocol.COUNTERS,13,new byte[18]);p.feed(cnt18,cnt18.length);
+    yes(c.types.size()==before+2,"41-byte settings / 18-byte counters frame not decoded");
+    // Settings upload: 41 x [23,id,24,value] split for the smallest and the requested MTU.
+    byte[] upload=new byte[41*4];
+    for(int id=1;id<=41;id++){int k=(id-1)*4;upload[k]=23;upload[k+1]=(byte)id;upload[k+2]=24;upload[k+3]=(byte)id;}
+    for(int mtu:new int[]{23,247}){
+      List<byte[]> chunks=Protocol.splitForWrite(upload,mtu-3);int total=0;
+      for(byte[] ch:chunks){yes(ch.length%2==0 && ch.length<=mtu-3,"chunk breaks a [command,value] pair or MTU");total+=ch.length;}
+      yes(total==upload.length,"upload bytes lost");
+      yes(chunks.size()<=9,"too many BLE writes for one upload");
+    }
+    System.out.println("PASS: garbage recovery, CRC failure, fragmented stream, 19B telemetry, 32B calibration, legacy status, ACKs, 41 settings, upload split");
   }
 }
