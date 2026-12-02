@@ -169,6 +169,69 @@
     });
   }
 
+  // LFR Main Track (practice version sent by the organisers; the competition
+  // track will be a little different). 12 x 6 ft, measured from the PDF
+  // (1568 px = 3658 mm, about +/- 25 mm). One closed loop with: a dashed
+  // section, a hairpin, zig-zags, angled sections, a cross on the right side,
+  // two 90 degree corners and a small loop that crosses itself.
+  function mainTrack() {
+    const prims = [];
+    // Top line: solid, 16 dashes (28 mm long, 44 mm gaps), solid.
+    prims.push(seg([397, 105], [1097, 105], true, false));
+    for (let i = 0; i < 16; i++) {
+      const x0 = 1139 + i * 72.3;
+      prims.push(seg([x0, 105], [x0 + 28, 105], false, false));
+    }
+    prims.push(seg([2298, 105], [3518, 105], false, true));
+    prims.push(
+      seg([3518, 105], [3518, 1435]),                     // right side (square corners)
+      seg([3411, 660], [3630, 660], false, false),        // cross bar on the right side
+      seg([3518, 1435], [2998, 1435]),                    // bottom right, through the loop crossing
+      arc([2998, 1237], 195, PI / 2, 2 * PI),             // small loop (crosses the bottom-right line)
+      seg([3193, 1237], [3193, 1563]),                    // loop's right side, down through the crossing
+      arc([3033, 1563], 160, 0, PI / 2),
+      seg([3033, 1722], [1877, 1722]),                    // bottom line
+      arc([1877, 1637], 85, PI / 2, PI),
+      arc([1478, 1637], 314, 0, -PI / 4),
+      seg([1700, 1415], [1428, 1143]),                    // 45 degree section
+      seg([1428, 1143], [747, 1143]),
+      arc([747, 1290], 145, -PI / 2, -1.5 * PI),          // left hairpin
+      seg([747, 1435], [1253, 1435]),
+      arc([1253, 1580], 142, -PI / 2, PI / 2),            // right hairpin
+      seg([1253, 1722], [357, 1722]),
+      arc([357, 1528], 198, PI / 2, PI),
+      seg([159, 1528], [159, 1057]),                      // left side
+      arc([357, 1057], 198, PI, 1.5 * PI),
+      seg([357, 859], [1610, 859]),
+      seg([1610, 859], [1848, 1097]),                     // 45 degree step down
+      seg([1848, 1097], [2251, 1097]),
+      seg([2251, 1097], [2501, 945]),                     // angled "nose"
+      seg([2501, 945], [2597, 719]),
+      seg([2597, 719], [2501, 518]),
+      seg([2501, 518], [2282, 392]),
+      seg([2282, 392], [2200, 392]),
+      seg([2200, 392], [1901, 572]),                      // zig-zag
+      seg([1901, 572], [1600, 392]),
+      seg([1600, 392], [1300, 572]),
+      seg([1300, 572], [1003, 392]),
+      seg([1003, 392], [397, 392]),
+      arc([397, 248], 144, PI / 2, 1.5 * PI),             // top-left hairpin
+    );
+    return new GeoTrack({
+      name: 'LFR Main Track (practice)',
+      note: 'Measured from the organisers\' PDF (about ±25 mm). The competition track will be a little different. '
+        + 'Dashed top line (44 mm gaps), cross on the right, a self-crossing loop, hairpins and zig-zags.',
+      width: 3658, height: 1829, lineWidth: 30,
+      start: { x: 2800, y: 105, h: PI },
+      prims,
+      labels: [
+        { x: 1150, y: 70, text: 'dashed line' },
+        { x: 3300, y: 610, text: 'cross' },
+        { x: 2860, y: 1520, text: 'loop crossing' },
+      ],
+    });
+  }
+
   // Simple oval for PID and speed tuning.
   function ovalTrack() {
     return new GeoTrack({
@@ -366,6 +429,7 @@
   g.LFRTracks = {
     GeoTrack, ImageTrack, buildImageTrack,
     builtIn: [
+      { id: 'main', make: mainTrack },
       { id: 'sample', make: sampleMap },
       { id: 'test', make: testTrack },
       { id: 'oval', make: ovalTrack },

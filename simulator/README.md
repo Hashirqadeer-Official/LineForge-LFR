@@ -34,6 +34,11 @@ Settings use the app's names, units and IDs, so a value that works here can be t
 
 ## Built-in tracks
 
+- **LFR Main Track (practice):** measured from the organisers' PDF (about ±25 mm). It has a dashed top line (28 mm dashes, 44 mm gaps), a cross on the right side, a small loop that crosses itself, two hairpins, zig-zags and two 90° corners. Recommended set-up:
+  - Line colour: White line
+  - Line gone for: **500 ms** (the default 50 ms U-turns at the dashed line)
+  - Relative black: Off
+  - Junction rule: **Off**, Competition route: **Off** (every junction on this track is crossed straight)
 - **Capital Youth Expo 2026 sample map:** rebuilt from the organisers' picture. The positions are estimates (about ±30 mm), the gap is about 60 mm, and it's a white 30 mm line on black. Clockwise route: **Straight** at the cross, **Left** at the T.
 - **Test piece:** a cross, a gap, a 90° corner and a T.
 - **Practice oval:** for PID and speed tuning.

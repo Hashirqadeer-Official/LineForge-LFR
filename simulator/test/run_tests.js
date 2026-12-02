@@ -164,6 +164,20 @@ const P = F.P;
     'x ' + Math.round(w.x) + ' y ' + Math.round(w.y));
 }
 {
+  // LFR Main Track (practice): defaults U-turn at the dashed line; the
+  // recommended set-up drives a full lap in both directions.
+  const rec = st => { st.params[P.DEAD_END_CONFIRM] = 50; st.params[P.RELATIVE] = 0; st.params[P.SHARP_USE_IR] = 0; };
+  const def = run('main', null, 8);
+  check('main track, defaults (line gone 50 ms): U-turn at the dashed line (known)',
+    def.events.includes('Line ended: U-turn'));
+  for (const [name, start] of [['west', { x: 2800, y: 105, h: Math.PI }], ['east', { x: 2400, y: 105, h: 0 }]]) {
+    const w = run('main', rec, 105, start);
+    check('main track, recommended set-up, ' + name + ': full lap, no off-track, no U-turn',
+      w.laps.length >= 1 && w.offTrack === 0 && !w.events.includes('Line ended: U-turn'),
+      'laps ' + w.laps.length + ' off ' + w.offTrack);
+  }
+}
+{
   // Sensor model: the robot sees a white line as dark only after inversion.
   const w = run('oval', null, 1);
   const cal = w.fw.lastProcessed;

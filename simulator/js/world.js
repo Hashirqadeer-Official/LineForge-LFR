@@ -132,7 +132,9 @@
       const lo = 1 - Math.max(this.track.lineLum, this.track.floorLum) / 255;
       const hi = 1 - Math.min(this.track.lineLum, this.track.floorLum) / 255;
       const k = (darkness - lo) / (hi - lo);
-      const raw = this.cfg.rawWhite + span * k + span * (this.cfg.noise / 100) * gauss();
+      // noise: bell-curve spread, or exactly +/- noise % when cfg.noiseUniform is set
+      const n = this.cfg.noiseUniform ? (Math.random() * 2 - 1) : gauss();
+      const raw = this.cfg.rawWhite + span * k + span * (this.cfg.noise / 100) * n;
       return Math.round(Math.min(4095, Math.max(0, raw)));
     }
 
@@ -173,7 +175,7 @@
       }
       if (this.simMs % 20 === 0) {
         this.trail.push([this.x, this.y, this.fw.activityCode()]);
-        if (this.trail.length > 3000) this.trail.shift();
+        if (this.trail.length > (this.trailMax || 3000)) this.trail.shift();
       }
     }
 
