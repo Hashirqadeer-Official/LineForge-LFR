@@ -41,7 +41,8 @@
     [0, 1, 0], [20, 100, 60], [0, 2, 0], [0, 20, 0],
   ];
 
-  const START_PULSE_MS = 180;
+  const START_PULSE_MS = 0;     // start kick off (was 180)
+  const SOFT_START_S = 0.5;
   const CONTROL_PERIOD_US = 5000;
   const CENTERED_ERROR = 1.5;
   const DEFAULT_PIVOT_SPEED = 35;
@@ -149,7 +150,7 @@
       this.controlCycle = 0; this.pidCycle = 0;
       this.lastSeenSide = 1.0; this.iTerm = 0; this.lastUs = 0;
       this.lastMotorLeft = 0; this.lastMotorRight = 0;
-      this.curveFactor = 1.0; this.rampFactor = 1.0;
+      this.curveFactor = 1.0; this.rampFactor = 1.0; this.startFactor = 1.0;
       this.smoothCal = new Array(8).fill(0);
       this.lastProcessed = new Array(8).fill(0);
       this.lastProcessedPos = -1;
@@ -240,6 +241,7 @@
       this.resetCounters();
       this.smoothReady = false;
       this.curveFactor = 1.0;
+      this.startFactor = 0.0;
       this.restartRamp();
       this.lineInverted = this.params[P.INVERT_MODE] === 2;
       if (this.startPulseActive) this.setMotors(this.maxPwm(), this.maxPwm());
@@ -930,7 +932,11 @@
       } else {
         this.rampFactor = 1.0;
       }
-      if (this.params[P.CURVE_SLOW] || this.params[P.ACCEL]) BASE_PWM = Math.round(BASE_PWM * cruise);
+      if (this.startFactor < 1) {
+        this.startFactor = Math.min(1, this.startFactor + constrain(dt, 0, CURVE_MAX_DT) / SOFT_START_S);
+        cruise = Math.min(cruise, this.startFactor);
+      }
+      if (this.params[P.CURVE_SLOW] || this.params[P.ACCEL] || cruise < 1) BASE_PWM = Math.round(BASE_PWM * cruise);
       correction = constrain(correction, -2 * MAX_PWM, 2 * MAX_PWM);
       let left = BASE_PWM + Math.trunc(correction);
       let right = BASE_PWM - Math.trunc(correction);

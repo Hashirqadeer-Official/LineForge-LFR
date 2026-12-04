@@ -98,7 +98,7 @@ The stop acts on the first contact; button bounce is filtered, so one press is a
 | 1 / 2 | 0–255 / 0–4 | Kp numerator / decimal divider |
 | 3 / 4 | 0–255 / 0–4 | Ki numerator / decimal divider |
 | 5 / 6 | 0–255 / 0–4 | Kd numerator / decimal divider |
-| 7 | 0 / 1 | STOP / START |
+| 7 | 0 / 1 / 2 | STOP / START / START that keeps running with the app in the background (no heartbeat needed; a lost BLE link still stops it; older firmware rejects 2) |
 | 8 | 1 / 2 / 3 | Calibrate: manual / auto spin / auto wiggle |
 | 9 | 0 | Status request |
 | 10 | 1 | Heartbeat (every 600 ms while running; robot stops after 2.5 s without one) |
@@ -146,6 +146,6 @@ The legacy 9-byte `0xD0` status reply is still sent when telemetry is off.
 
 ## Safety and limitations
 
-- The app sends STOP when it leaves the foreground. The firmware stops if the BLE link drops or heartbeats stop, except during a BOOT run.
+- The app sends STOP when it leaves the foreground, unless **Keep running in background** (Drive tab, off by default) was on at START. Closing the app always sends STOP. The firmware stops if the BLE link drops (except during a BOOT run) or if heartbeats stop (except during a BOOT run or a background run).
 - Neither of these replaces a physical motor power switch.
 - Junction, sharp-turn and uneven-floor behaviour depend on your track, speed and sensor height. Tune them on the real track.

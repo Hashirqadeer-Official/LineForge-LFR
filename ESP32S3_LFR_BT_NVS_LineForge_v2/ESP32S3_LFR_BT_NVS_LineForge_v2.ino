@@ -24,12 +24,15 @@
   - Recalibration stops the motors and requires a fresh START command.
   - START/STOP emit checksummed status replies so the
     unchanged phone app shows the actual ESP32 run state, not just a request.
-  - START includes an adjustable 180 ms motor breakaway pulse. Test wheels up.
+  - START: soft start, 0 -> base speed in 0.5 s with PID steering (no kick). Test wheels up.
   - BLE: incoming commands are ALWAYS 2 binary bytes.
       [1,value] Kp numerator    [2,value] Kp decimal divider (0..4)
       [3,value] Ki numerator    [4,value] Ki decimal divider (0..4)
       [5,value] Kd numerator    [6,value] Kd decimal divider (0..4)
       [7,0] STOP               [7,1] START
+      [7,2] START that may keep running with the app in the background (no
+            heartbeat needed; a lost BLE link still stops it). Older firmware
+            rejects [7,2] with NAK (the robot does not move).
       [8,1] Recalibrate manually: 2 s still on white + 5 s hand sweep
       [8,2] Auto calibrate: spin in place on the line
       [8,3] Auto calibrate: wiggle left/right over the line
@@ -124,7 +127,9 @@ const int RGB_LED_PIN = 48;              // use 38 for official DevKitC-1 v1.1
 const int DEFAULT_BASE_SPEED = 25;      // forward speed in PID mode
 const int DEFAULT_MAX_SPEED  = 30;      // maximum magnitude of either motor
 // START gives a short straight pulse at MAX speed to overcome static friction.
-const uint32_t START_PULSE_MS = 180;    // disable by setting to 0
+// The old start kick (max speed, no steering) is off: it made the robot start
+// crooked when the motors differ. START uses the soft start below instead.
+const uint32_t START_PULSE_MS = 0;      // 0 = off (was 180)
 // Automatic calibration defaults (the app sends its own values first).
 const int DEFAULT_AUTO_CAL_SECONDS = 3;
 const int DEFAULT_AUTO_CAL_SPEED = 30;  // percent
@@ -497,6 +502,10 @@ bool robotOn = false;
 // True only for a BOOT-button start. This preserves normal BLE-heartbeat
 // protection while still allowing a phone-free fallback run.
 bool standaloneMode = false;
+// App START with "keep running in background" ([7,2]): the app may go to the
+// background (camera), so the heartbeat is not required; a lost BLE link
+// (the app was closed) still stops the robot.
+bool backgroundRun = false;
 bool smoothReady = false;            // sensor smoothing has a first value (cleared at START)
 bool pidLast = false;
 bool startPulseActive = false;
@@ -565,6 +574,12 @@ void updateCurveFactor(float error, bool lineSeen, float dt) {
 // Cruising speed = base x min(curve factor, ramp factor): one limit, the lower wins.
 const float RAMP_START = 0.5f;
 float rampFactor = 1.0f;                     // 1.0 = no ramp limit
+
+// Soft start (always on): after START the cruising speed rises from 0 to the
+// base speed in SOFT_START_S, with the PID steering from the first moment and
+// the wheel trims applied, so the robot starts straight on the line.
+const float SOFT_START_S = 0.5f;
+float startFactor = 1.0f;                    // 0 at START -> 1 after SOFT_START_S
 
 void restartRamp() { rampFactor = params[P_ACCEL] ? RAMP_START : 1.0f; }
 
@@ -949,6 +964,7 @@ void stopRobot() {
   routeState = RS_FOLLOW;
   robotOn = false;
   standaloneMode = false;
+  backgroundRun = false;
   pidLast = false;
   iTerm = 0.0f;
   setMotors(0, 0);
@@ -961,6 +977,7 @@ bool startRobot(bool standalone) {
   if (pidDirty) savePID();
   robotOn = true;
   standaloneMode = standalone;
+  backgroundRun = false;       // set by [7,2] after a successful start
   pidLast = false;
   iTerm = 0.0f;
   lastHeartbeatMs = millis();
@@ -971,6 +988,7 @@ bool startRobot(bool standalone) {
   resetCounters();
   smoothReady = false;
   curveFactor = 1.0f;          // speed on curves: start at full base speed
+  startFactor = 0.0f;          // soft start: 0 -> base speed in SOFT_START_S
   restartRamp();               // acceleration ramp: start at 50 % (if on)
   lineInverted = params[P_INVERT_MODE] == 2;
   if (startPulseActive) setMotors(maxPwm(), maxPwm());
@@ -1161,7 +1179,7 @@ void readBluetooth() {
     int val = BT.read();
 
     if (((cmd == 2 || cmd == 4 || cmd == 6) && val > 4) ||
-        (cmd == 7 && val > 1) ||
+        (cmd == 7 && val > 2) ||
         (cmd == 8 && (val < 1 || val > 3)) ||
         (cmd == 9 && val != 0) ||
         (cmd == 10 && val != 1) ||
@@ -1336,10 +1354,12 @@ void readBluetooth() {
         Serial.println("BT STOP accepted; motor PWM = 0");
         if (pidDirty) savePID();
       } else if (startRobot(false)) {
+        backgroundRun = (val == 2);   // [7,2]: no heartbeat needed, BLE loss still stops
         BT.write(ACK);
         sendStatusFrame(); // App already parses this: confirms START accepted.
-        Serial.printf("BT START accepted: startup PWM=%d/%d, PID base=%d max=%d\n",
-                      maxPwm(), 255, basePwm(), maxPwm());
+        Serial.printf("BT START accepted%s: PID base=%d max=%d\n",
+                      backgroundRun ? " (may run with the app in the background)" : "",
+                      basePwm(), maxPwm());
       } else {
         BT.write(NAK);
         sendStatusFrame(); // Revert app's optimistic RUNNING UI to actual state.
@@ -2372,7 +2392,8 @@ void loop() {
   checkBootButton();
   sendSensorFrameIfDue();
 
-  if (REQUIRE_APP_HEARTBEAT && robotOn && !standaloneMode &&
+  // (A lost BLE link above still stops a backgroundRun; only the heartbeat is skipped.)
+  if (REQUIRE_APP_HEARTBEAT && robotOn && !standaloneMode && !backgroundRun &&
       (uint32_t)(millis() - lastHeartbeatMs) > HEARTBEAT_TIMEOUT_MS) {
     stopRobot();
     BT.write(HEARTBEAT_TIMEOUT_REPLY);
@@ -2539,7 +2560,11 @@ void loop() {
   } else {
     rampFactor = 1.0f;
   }
-  if (params[P_CURVE_SLOW] || params[P_ACCEL]) BASE_PWM = (int)lroundf(BASE_PWM * cruise);
+  if (startFactor < 1.0f) {
+    startFactor = min(1.0f, startFactor + constrain(dt, 0.0f, CURVE_MAX_DT) / SOFT_START_S);
+    cruise = min(cruise, startFactor);
+  }
+  if (params[P_CURVE_SLOW] || params[P_ACCEL] || cruise < 1.0f) BASE_PWM = (int)lroundf(BASE_PWM * cruise);
   correction = constrain(correction, (float)(-2 * MAX_PWM),
                          (float)(2 * MAX_PWM));
   int left = BASE_PWM + (int)correction;

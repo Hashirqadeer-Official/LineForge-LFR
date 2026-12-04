@@ -31,7 +31,7 @@ const ino = fs.readFileSync(path.join(root, '..', 'ESP32S3_LFR_BT_NVS_LineForge_
   const pc = +(/const uint8_t PARAM_COUNT = (\d+);/.exec(ino) || [])[1];
   check('PARAM_COUNT matches the firmware', pc === F.PARAM_COUNT, pc + ' vs ' + F.PARAM_COUNT);
   const consts = {
-    START_PULSE_MS: 180, CONTROL_PERIOD_US: 5000, JUNCTION_TIMEOUT_MS: 1500, REVERSE_MS: 250,
+    START_PULSE_MS: 0, CONTROL_PERIOD_US: 5000, JUNCTION_TIMEOUT_MS: 1500, REVERSE_MS: 250,
     TURN_LEAVE_MIN_MS: 80, UTURN_LEAVE_MIN_MS: 300, JUNCTION_IR_EARLY_MS: 150, IR_TURN_FAILSAFE_MS: 5000,
   };
   for (const [k, v] of Object.entries(consts)) {
@@ -39,7 +39,7 @@ const ino = fs.readFileSync(path.join(root, '..', 'ESP32S3_LFR_BT_NVS_LineForge_
     check('constant ' + k + ' = ' + v, m && +m[1] === v, m ? m[1] : 'not found');
   }
   const floats = { CENTERED_ERROR: 1.5, CURVE_DEAD_BAND: 0.5, CURVE_FULL_ERROR: 2.5, CURVE_SLOW_RATE: 8.0,
-    CURVE_RECOVER_RATE: 1.6, CURVE_MAX_DT: 0.05, RAMP_START: 0.5 };
+    CURVE_RECOVER_RATE: 1.6, CURVE_MAX_DT: 0.05, RAMP_START: 0.5, SOFT_START_S: 0.5 };
   for (const [k, v] of Object.entries(floats)) {
     const m = new RegExp('const float ' + k + ' = ([\\d.]+)f').exec(ino);
     check('constant ' + k + ' = ' + v, m && +m[1] === v, m ? m[1] : 'not found');
@@ -156,6 +156,27 @@ const P = F.P;
     'x ' + Math.round(routeWins.x) + ' | ' + routeWins.events.filter(e => /Route|rule/.test(e)).join(' | '));
   const off = rule(0);
   check('junction rule Off: no rule used (unchanged behaviour)', !off.events.some(e => /Junction rule/.test(e)));
+}
+{
+  // Soft start: no kick; speed rises 0 -> base in 0.5 s; PID steers from the
+  // start, so even with the right motor 10 % weaker the robot stays on the line.
+  const track = T.builtIn.find(t => t.id === 'oval').make();
+  const w = new W.World(track, { rightStrength: 90 }, F.Firmware);
+  const st = S.defaults(); st.base = 30; st.max = 35; S.apply(w.fw, st);
+  const base = Math.trunc(30 * 255 / 100);
+  w.start();
+  const firstPwm = Math.max(w.fw.lastMotorLeft, w.fw.lastMotorRight);
+  let pwmAt100 = 0, maxSide = 0;
+  for (let i = 1; i <= 1500; i++) {
+    w.step();
+    if (i === 100) pwmAt100 = (w.fw.lastMotorLeft + w.fw.lastMotorRight) / 2;
+    maxSide = Math.max(maxSide, Math.abs(w.y - track.start.y));
+  }
+  const pwmAfter = (w.fw.lastMotorLeft + w.fw.lastMotorRight) / 2;
+  check('soft start: no kick at START (motors start at 0)', firstPwm === 0, 'first PWM ' + firstPwm);
+  check('soft start: below base after 0.1 s, at base after 0.5 s',
+    pwmAt100 < base * 0.4 && Math.abs(pwmAfter - base) <= 6, 'at 0.1 s ' + pwmAt100 + ', at 1.5 s ' + pwmAfter + ', base ' + base);
+  check('soft start with a 10 % weaker motor: stays within 10 mm of the line', maxSide < 10, 'max sideways ' + maxSide.toFixed(1) + ' mm');
 }
 {
   const w = run('test', st => { st.params[P.DEAD_END_CONFIRM] = 50; }, 12);

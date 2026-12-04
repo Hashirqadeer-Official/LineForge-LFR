@@ -122,6 +122,10 @@ public final class MainActivity extends Activity {
     private volatile boolean connected = false;
     private boolean running = false;
     private boolean startPending = false;
+    /** "Keep running in background": START is sent as [7,2] and leaving the app sends no STOP. */
+    private boolean backgroundRun = false;
+    /** The current run was started with [7,2]. */
+    private boolean runStartedInBackgroundMode = false;
     private int keepAliveTicks = 0;
     private int droppedBytes = 0, crcErrors = 0;
     private long lastLinkWarning = 0;
@@ -215,6 +219,13 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onStop() {
+        // "Keep running in background" run: switching to another app (camera)
+        // does not stop the robot. Closing the app does (onDestroy / BLE loss).
+        if ((running || startPending) && connected && runStartedInBackgroundMode && !isFinishing()) {
+            addEvent("App in the background: the robot keeps running (Keep running in background is ON).");
+            super.onStop();
+            return;
+        }
         // Treat the app leaving the foreground as an intentional STOP.
         if ((running || startPending) && connected) {
             running = false;
@@ -226,6 +237,8 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        // App closed: always STOP (the firmware also stops when the BLE link drops).
+        if ((running || startPending) && connected) sendBytes(new byte[]{7, 0}, false);
         ui.removeCallbacks(heartbeatTask);
         ui.removeCallbacks(calTicker);
         ble.stopScan();
@@ -503,6 +516,29 @@ public final class MainActivity extends Activity {
         sensorInfo = help("Waiting for sensor data…");
         sensorCard.addView(sensorInfo);
         content.addView(sensorCard, full());
+        content.addView(gap(12));
+
+        // Keep running when the app goes to the background (e.g. the camera).
+        LinearLayout bgCard = card();
+        LinearLayout bgRow = row();
+        LinearLayout bgText = col();
+        bgText.addView(txt("Keep running in background", 15, TEXT, true));
+        bgText.addView(txt("For filming: switch to the camera, the robot keeps going", 11, MUTED, false));
+        bgRow.addView(bgText, weighted());
+        backgroundRun = preferences.getBoolean("bg_run", false);
+        bgRow.addView(new Toggle(backgroundRun, on -> {
+            backgroundRun = on;
+            preferences.edit().putBoolean("bg_run", on).apply();
+            addEvent(on ? "Keep running in background: ON. It applies from the next START."
+                    : "Keep running in background: OFF. It applies from the next START.");
+        }).view);
+        bgCard.addView(bgRow, full());
+        bgCard.addView(gap(6));
+        bgCard.addView(help("ON: after START you can switch to another app (camera); the robot keeps running. "
+                + "Come back and tap STOP, or press BOOT, to stop it. Closing the app (or losing the "
+                + "Bluetooth connection) still stops the robot. OFF: the robot stops as soon as the app "
+                + "leaves the screen (safest). Needs the latest firmware."));
+        content.addView(bgCard, full());
         content.addView(gap(12));
 
         LinearLayout countersAdv = advGroup(content);
@@ -1857,14 +1893,14 @@ public final class MainActivity extends Activity {
             view.addView(gap(16));
             view.addView(maxStep.view, full());
             view.addView(gap(10));
-            view.addView(help("Changes are sent to the robot right away. Start gives a short kick at max speed."));
+            view.addView(help("Changes are sent to the robot right away. After START the robot speeds up smoothly from 0 to base speed in 0.5 s, steering (PID) from the first moment."));
             LinearLayout speedAdv = advGroup(view);
             speedAdv.addView(gap(18));
             speedAdv.addView(txt("Speed on curves", 14, TEXT, true));
             speedAdv.addView(gap(2));
             speedAdv.addView(help("On: the robot slows down when the line moves away from the center (a curve) "
                     + "and speeds up again when the line is back in the middle. Small wobbles near the "
-                    + "center are ignored. Only the line-following speed changes; the start kick, "
+                    + "center are ignored. Only the line-following speed changes; the soft start, "
                     + "sharp turns and route turns are not affected."));
             speedAdv.addView(gap(8));
             speedAdv.addView(paramSeg(P_CURVE_SLOW, new String[]{"Off", "On"}).view, full());
@@ -2011,9 +2047,12 @@ public final class MainActivity extends Activity {
         sendBytes(settingsBytes(), false);
         startPending = true;
         running = false;
-        sendBytes(new byte[]{7, 1}, true);
+        runStartedInBackgroundMode = backgroundRun;
+        sendBytes(new byte[]{7, (byte)(backgroundRun ? 2 : 1)}, true);
         updateRunUI();
-        addEvent("START sent; waiting for the robot to confirm…");
+        addEvent(backgroundRun
+                ? "START sent (keeps running in the background); waiting for the robot to confirm…"
+                : "START sent; waiting for the robot to confirm…");
         ui.postDelayed(() -> {
             if (connected && startPending) {
                 startPending = false;
@@ -2335,6 +2374,9 @@ public final class MainActivity extends Activity {
         }
         if (b == 0x15) {
             addEvent("The robot rejected a command. Check calibration and firmware version.");
+            if (startPending && runStartedInBackgroundMode)
+                addEvent("If the robot is calibrated: its firmware is too old for \"Keep running in background\". "
+                        + "Flash the latest firmware, or turn that switch off.");
             if (startPending) {
                 startPending = false;
                 running = false;
