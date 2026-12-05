@@ -39,6 +39,10 @@ Settings use the app's names, units and IDs, so a value that works here can be t
   - Line gone for: **500 ms** (the default 50 ms U-turns at the dashed line)
   - Relative black: Off
   - Junction rule: **Off**, Competition route: **Off** (every junction on this track is crossed straight)
+- **University track (completed from part):** the organisers sent only part of it and said the rest is symmetrical. The left half is copied from their picture (about ±15 mm); the right half mirrors it around the START box. **Guessed:** the bends at the bottom and the sharp V where the two lobes meet in the middle. Black line on white. One run goes from START back to the same box. Set-up:
+  - Line colour: **Black line**; When the line ends: **Stop** (it stops in the box; the time is shown as LAP)
+  - 40/48 and faster: no extra rule needed (sharp-turn recovery takes the V)
+  - Slower (20/25, 30/35): IR count rule **IR left, 2, Turn left** with turn delay **300 ms**, otherwise it stops at the V
 - **Capital Youth Expo 2026 sample map:** rebuilt from the organisers' picture. The positions are estimates (about ±30 mm), the gap is about 60 mm, and it's a white 30 mm line on black. Clockwise route: **Straight** at the cross, **Left** at the T.
 - **Test piece:** a cross, a gap, a 90° corner and a T.
 - **Practice oval:** for PID and speed tuning.

@@ -204,9 +204,11 @@
         if (this.onFinished) this.onFinished(this.finishedWhy);
         return;
       }
-      const ds = Math.hypot(this.x - this.startPose.x, this.y - this.startPose.y);
+      // A track may set its own finish (lapPoint / lapRadius), e.g. a start/finish box.
+      const lp = this.track.lapPoint || this.startPose;
+      const ds = Math.hypot(this.x - lp.x, this.y - lp.y);
       if (ds > 600) this.awayFromStart = true;
-      if (this.awayFromStart && ds < 100) {
+      if (this.awayFromStart && ds < (this.track.lapRadius || 100)) {
         const lapMs = this.simMs - this.lapStartMs;
         this.laps.push(lapMs);
         this.lapStartMs = this.simMs;

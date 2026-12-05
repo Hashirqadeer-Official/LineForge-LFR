@@ -72,6 +72,8 @@
       this.lineLum = this.lineWhite ? LINE_LUM_WHITE : FLOOR_LUM_BLACK;
       this.floorLum = this.lineWhite ? FLOOR_LUM_BLACK : LINE_LUM_WHITE;
       this.labels = o.labels || [];
+      this.lapPoint = o.lapPoint || null;     // finish point (default: the start)
+      this.lapRadius = o.lapRadius || 100;
     }
 
     // Distance (mm) from p to the CENTRE of the nearest line.
@@ -228,6 +230,67 @@
         { x: 1150, y: 70, text: 'dashed line' },
         { x: 3300, y: 610, text: 'cross' },
         { x: 2860, y: 1520, text: 'loop crossing' },
+      ],
+    });
+  }
+
+  // University track (partial picture from the organisers, completed here).
+  // The picture shows the LEFT half: START box at the top middle, a top line,
+  // a serpentine down the left side, and a tall lobe with a cross on its
+  // left leg whose outer line runs down to the middle. The organisers said
+  // the rest is symmetrical, so the right half mirrors it around the START
+  // box (x = 1250 mm). GUESSED (not in the picture): the bend at the bottom
+  // that joins the serpentine to the lobe, and the sharp V where the two
+  // lobes meet in the middle. One run: START -> left half -> V -> right half
+  // -> back to the same box from the other side (set "When the line ends" to
+  // Stop to finish there). Picture: 5 mm per pixel, black line on white.
+  function uniTrack() {
+    const K = 5, AX = 250;                               // mm per pixel, mirror axis (px)
+    const L = (x, y) => [x * K, y * K];
+    const R = (x, y) => [(2 * AX - x) * K, y * K];
+    const half = [];                                     // left half in picture pixels
+    const s = (a, b, ca, cb) => half.push({ t: 'seg', a, b, capA: ca, capB: cb });
+    const a = (c, r, a0, a1) => half.push({ t: 'arc', c, r, a0, a1 });
+    s([70, 29], [216, 29], true, false);                 // top line, square end at the START box
+    a([70, 52], 23, PI, 1.5 * PI);                       // top-left corner
+    s([47, 52], [47, 131]);                              // down the left side
+    a([70, 131], 23, PI / 2, PI);
+    s([70, 154], [97, 154]);
+    a([97, 177], 23, -PI / 2, PI / 2);                   // serpentine: bump to the right
+    s([97, 200], [70, 200]);
+    a([70, 221], 21, PI / 2, 1.5 * PI);                  // ... and back to the left
+    s([70, 242], [101, 242]);
+    a([101, 265], 23, -PI / 2, 0);                       // turns down (bottom edge of the picture)
+    s([124, 265], [124, 279.2]);
+    a([164, 279.2], 40, -0.528, PI);                     // GUESSED bottom bend into the lobe
+    s([198.6, 259], [167, 205]);                         // lobe: inner leg (diagonal)
+    s([167, 205], [167, 96]);                            // lobe: left leg, through the cross
+    s([146, 157], [188, 157], false, false);             // cross bar
+    a([189, 96], 22, PI, 2 * PI - 0.281);                // lobe top
+    s([210.1, 89.9], [250, 228.3]);                      // outer leg down to the middle (V tip)
+    const prims = [];
+    for (const p of half) {
+      if (p.t === 'seg') {
+        prims.push(seg(L(...p.a), L(...p.b), p.capA, p.capB));
+        prims.push(seg(R(...p.a), R(...p.b), p.capA, p.capB));
+      } else {
+        prims.push(arc(L(...p.c), p.r * K, p.a0, p.a1));
+        prims.push(arc(R(...p.c), p.r * K, PI - p.a1, PI - p.a0));   // mirrored
+      }
+    }
+    return new GeoTrack({
+      name: 'University track (completed from part)',
+      note: 'Left half from the organisers\' picture (about ±15 mm); the right half is mirrored. GUESSED: the '
+        + 'bottom bends and the V in the middle. Black line on white. One run from START back to the same box. '
+        + 'Set Line colour = Black line and "When the line ends" = Stop so the robot stops there (time = LAP).',
+      width: 2500, height: 1700, lineWidth: 30, lineWhite: false,
+      start: { x: 1130, y: 145, h: PI },
+      lapPoint: { x: 1250, y: 145 }, lapRadius: 200,
+      prims,
+      labels: [
+        { x: 1160, y: 60, text: 'START / FINISH' },
+        { x: 1180, y: 1230, text: 'V (guessed)' },
+        { x: 560, y: 1650, text: 'bottom bend (guessed)' },
       ],
     });
   }
@@ -430,6 +493,7 @@
     GeoTrack, ImageTrack, buildImageTrack,
     builtIn: [
       { id: 'main', make: mainTrack },
+      { id: 'uni', make: uniTrack },
       { id: 'sample', make: sampleMap },
       { id: 'test', make: testTrack },
       { id: 'oval', make: ovalTrack },

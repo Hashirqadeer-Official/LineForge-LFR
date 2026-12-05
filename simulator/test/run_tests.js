@@ -188,6 +188,29 @@ const P = F.P;
   check('IR count rule is not used while Competition route is ON', !routeOn.events.some(e => /IR count rule/.test(e)));
 }
 {
+  // University track (completed from a partial picture): black line, one run START -> back to the box.
+  const uni = (base, max, kp, mod) => {
+    const w = run('uni', st => {
+      st.base = base; st.max = max; st.kp = { v: kp, d: 0 };
+      st.params[P.INVERT_MODE] = 0; st.params[P.DEAD_END_ACTION] = 1; st.params[P.DEAD_END_CONFIRM] = 30;
+      if (mod) mod(st);
+    }, 80);
+    return w;
+  };
+  const fast = uni(40, 48, 60);
+  check('uni track, 40/48 Kp 60: full run back to the START box (right side), no off-track',
+    fast.laps.length === 1 && fast.x > 1250 && fast.offTrack === 0,
+    'laps ' + fast.laps.length + ' x ' + Math.round(fast.x) + ' off ' + fast.offTrack);
+  const slow = uni(20, 25, 35);
+  check('uni track, 20/25, no rule: stops at the sharp V (known)', !slow.laps.length && slow.y > 1000,
+    'laps ' + slow.laps.length + ' y ' + Math.round(slow.y));
+  const slowIrc = uni(20, 25, 35, st => {
+    st.params[P.IRC_SIDE] = 1; st.params[P.IRC_COUNT] = 2; st.params[P.IRC_ACTION] = 1; st.turnDelay = 300;
+  });
+  check('uni track, 20/25 + IR count rule (IR left 2 -> left, turn delay 300 ms): full run',
+    slowIrc.laps.length === 1 && slowIrc.x > 1250, 'laps ' + slowIrc.laps.length + ' x ' + Math.round(slowIrc.x));
+}
+{
   // Bottom-right 90 degree corner, 40/48: overshoot with the junction rule on stays close to rule Off.
   const corner = pref => {
     const w = run('test', st => { st.base = 40; st.max = 48; st.params[P.JUNCTION_PREFER] = pref; },
