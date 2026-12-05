@@ -8,7 +8,7 @@
 
   // The app's display scale per id (MainActivity.PARAM_SCALE).
   const PARAM_SCALE = [1, 10, 100, 1, 1, 1, 100, 1, 1, 1, 1, 10, 10, 10, 10, 100, 1, 100, 100, 1, 1, 1,
-    1, 1, 1, 1, 1, 10, 1, 1, 1, 1, 1, 10, 10, 1, 1, 1, 1, 1, 1, 100];
+    1, 1, 1, 1, 1, 10, 1, 1, 1, 1, 1, 10, 10, 1, 1, 1, 1, 1, 1, 100, 1, 1, 1];
 
   // Settings shown in the simulator, grouped like the app.
   // kind: 'num' (stepper) or a list of choice labels. adv = Advanced in the app.
@@ -35,6 +35,9 @@
     { group: 'Sharp turn', id: P.SHARP_TIMEOUT, label: 'Give up after', unit: 'ms', adv: true },
     { group: 'When the line ends', id: P.DEAD_END_ACTION, label: 'Then', kind: ['U-turn', 'Stop', 'Route step', 'Off'] },
     { group: 'When the line ends', id: P.DEAD_END_CONFIRM, label: 'Line gone for', unit: 'ms' },
+    { group: 'IR count rule', id: P.IRC_SIDE, label: 'Count with (route OFF)', kind: ['Off', 'IR left', 'IR right'] },
+    { group: 'IR count rule', id: P.IRC_COUNT, label: 'At detection number', unit: '(since START)' },
+    { group: 'IR count rule', id: P.IRC_ACTION, label: 'Then', kind: ['Turn left', 'Turn right', 'U-turn'], base: 1 },
     { group: 'At junctions', id: P.JUNCTION_PREFER, label: 'Junction rule (route OFF)', kind: ['Off', 'Always left', 'Always right'] },
     { group: 'Route', id: P.BOX_DETECT, label: 'Box detection', unit: 'ms', adv: true },
     { group: 'Route', id: P.ARM, label: 'Settle time', unit: 'ms', adv: true },

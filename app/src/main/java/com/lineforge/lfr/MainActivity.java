@@ -89,7 +89,8 @@ public final class MainActivity extends Activity {
             P_JUNCTION_PREFER = 28, P_JUNCTION_USE_IR = 29, P_SENSOR_OFF = 30, P_SHARP_USE_IR = 31,
             P_DEAD_END_ACTION = 32, P_DEAD_END_CONFIRM = 33, P_IR_MEMORY = 34,
             P_RELATIVE = 35, P_REL_CONTRAST = 36, P_SMOOTH = 37,
-            P_CURVE_SLOW = 38, P_CURVE_SPEED = 39, P_D_FILTER = 40, P_ACCEL = 41, PARAM_COUNT = 41;
+            P_CURVE_SLOW = 38, P_CURVE_SPEED = 39, P_D_FILTER = 40, P_ACCEL = 41,
+            P_IRC_SIDE = 42, P_IRC_COUNT = 43, P_IRC_ACTION = 44, PARAM_COUNT = 44;
     /**
      * Highest setting id every firmware before "speed on curves" knows. Until the
      * robot reports its settings frame, the app never writes ids above this:
@@ -101,9 +102,9 @@ public final class MainActivity extends Activity {
     private int robotParamCount = 0;
     /** App unit (%, ms) = firmware value x scale. */
     private static final int[] PARAM_SCALE = {1, 10, 100, 1, 1, 1, 100, 1, 1, 1, 1, 10, 10, 10, 10, 100, 1, 100, 100, 1, 1, 1,
-            1, 1, 1, 1, 1, 10, 1, 1, 1, 1, 1, 10, 10, 1, 1, 1, 1, 1, 1, 100};
+            1, 1, 1, 1, 1, 10, 1, 1, 1, 1, 1, 10, 10, 1, 1, 1, 1, 1, 1, 100, 1, 1, 1};
     private static final int[] PARAM_DEFAULT = {0, 50, 15, 0, 0, 35, 15, 1, 0, 0, 6, 10, 5, 25, 15, 30, 2, 5, 10, 0, 100, 100,
-            1, 1, 0, 3, 4, 3, 0, 1, 0, 1, 0, 5, 20, 1, 40, 1, 0, 60, 0, 0};
+            1, 1, 0, 3, 4, 3, 0, 1, 0, 1, 0, 5, 20, 1, 40, 1, 0, 60, 0, 0, 0, 1, 1};
     private static final String[] JUNCTION_NAMES = {"none", "left corner", "right corner",
             "left T (left + straight)", "right T (right + straight)", "T junction", "cross (+)", "box / stop zone"};
     // Route actions shared with the firmware (command 21: action << 4 | seconds).
@@ -178,7 +179,9 @@ public final class MainActivity extends Activity {
     private LinearLayout invertOptions;
     private final TextView[] counterViews = new TextView[10];
     private int lastJunctionSeq = -1;
-    private TextView lineModeLabel, irLiveLabel;
+    private TextView lineModeLabel, irLiveLabel, ircLiveLabel;
+    /** Show/hide each rule's details (and sync its switch) from the current settings. */
+    private final List<Runnable> ruleCardUpdaters = new ArrayList<>();
     private Stepper pivotSpeedStep;
     private boolean bindingRules = false;
     private boolean restorePending = false;
@@ -879,6 +882,7 @@ public final class MainActivity extends Activity {
         names.addView(txt(subtitle, 11, MUTED, false));
         r.addView(names, weighted());
         Toggle t = new Toggle(checked, value -> {
+            refreshRuleCards();
             if (bindingRules) return;
             saveRuleOptions();
             sendRuleOptions(true);
@@ -918,6 +922,63 @@ public final class MainActivity extends Activity {
         parent.addView(head, full());
         parent.addView(body, full());
         return body;
+    }
+
+    private interface BoolGetter { boolean get(); }
+
+    /** Rule details: added to the card and shown only while the rule is ON. */
+    private LinearLayout ruleBody(LinearLayout card, BoolGetter isOn) {
+        LinearLayout body = col();
+        card.addView(body, full());
+        Runnable r = () -> body.setVisibility(isOn.get() ? View.VISIBLE : View.GONE);
+        ruleCardUpdaters.add(r);
+        r.run();
+        return body;
+    }
+
+    private void refreshRuleCards() {
+        for (Runnable r : ruleCardUpdaters) r.run();
+    }
+
+    /** A rule whose OFF is a setting value (junction rule: 3 also means off). */
+    private boolean isParamRuleOn(int id, int offValue) {
+        int v = paramValue(id);
+        return v != offValue && !(id == P_JUNCTION_PREFER && v == 3);
+    }
+
+    /**
+     * Title row with ON/OFF for a rule stored in a setting: OFF writes offValue,
+     * ON writes the choice used last time (or onDefault).
+     */
+    private void paramRuleSwitch(int id, String title, String subtitle, int offValue, int onDefault,
+                                 LinearLayout parent) {
+        LinearLayout r = row();
+        LinearLayout names = col();
+        names.addView(txt(title, 15, TEXT, true));
+        names.addView(txt(subtitle, 11, MUTED, false));
+        r.addView(names, weighted());
+        Toggle t = new Toggle(isParamRuleOn(id, offValue), on -> {
+            if (on) {
+                setParam(id, preferences.getInt("p" + id + "_on", onDefault));
+            } else {
+                if (isParamRuleOn(id, offValue))
+                    preferences.edit().putInt("p" + id + "_on", paramValue(id)).apply();
+                setParam(id, offValue);
+            }
+        });
+        r.addView(t.view);
+        parent.addView(r, full());
+        ruleCardUpdaters.add(() -> t.setChecked(isParamRuleOn(id, offValue)));
+    }
+
+    /** Choice for setting values firstValue, firstValue + 1, ... (no "Off" button). */
+    private Segmented paramChoice(int id, String[] labels, int firstValue) {
+        Segmented sg = new Segmented(labels, paramValue(id) - firstValue, i -> setParam(id, i + firstValue));
+        ruleCardUpdaters.add(() -> {
+            int i = paramValue(id) - firstValue;
+            if (i >= 0 && i < labels.length) sg.select(i, false);
+        });
+        return sg;
     }
 
     private TextView label(String s) {
@@ -966,6 +1027,7 @@ public final class MainActivity extends Activity {
         }
         if (id == P_INVERT_MODE) updateInvertUi();
         if (id == P_SENSOR_OFF) updateSensorChips();
+        refreshRuleCards();
     }
 
     /** Sends every setting the robot knows (uploadAll uses this too). */
@@ -996,6 +1058,7 @@ public final class MainActivity extends Activity {
         e.apply();
         updateInvertUi();
         updateSensorChips();
+        refreshRuleCards();
     }
 
     private void toggleSensor(int bit) {
@@ -1026,8 +1089,8 @@ public final class MainActivity extends Activity {
             "Sharp turn: spinning RIGHT until the QTR sees the line near the center",
             "IR turn: turning LEFT until the IR sees the line again",
             "IR turn: turning RIGHT until the IR sees the line again",
-            "Turning LEFT (junction step or corner)",
-            "Turning RIGHT (junction step, corner or U-turn)",
+            "Turning LEFT (junction, corner or IR count rule)",
+            "Turning RIGHT (junction, corner, IR count rule or U-turn)",
             "Crossing a junction (driving straight to see what it is)",
             "(unused)",
             "Following the line (PID)",
@@ -1084,7 +1147,7 @@ public final class MainActivity extends Activity {
         c.addView(head, full());
         c.addView(help("Counted since START. Junctions = branches, T and cross only (curves and plain "
                 + "corners are not junctions). Every recognised shape is also written in the Log. "
-                + "Future rules can act on these numbers."));
+                + "The IR count rule (Rules tab) uses the IR left / IR right numbers."));
         c.addView(gap(10));
         String[] names = {"IR left", "IR right", "Junctions", "Left turns", "Right turns", "Gaps"};
         for (int r = 0; r < 2; r++) {
@@ -1117,7 +1180,7 @@ public final class MainActivity extends Activity {
         LinearLayout intro = card();
         intro.addView(cardHeader("Driving rules", "saved on the robot"));
         intro.addView(gap(6));
-        intro.addView(help("Tap ON or OFF to switch a rule; its settings are right below it. "
+        intro.addView(help("Switch a rule ON to see and change its settings; OFF hides them. "
                 + "Changes are sent to the robot immediately and kept after power-off."));
         intro.addView(gap(12));
         intro.addView(txt("Live", 13, TEXT, true));
@@ -1138,6 +1201,31 @@ public final class MainActivity extends Activity {
         content.addView(intro, full());
         content.addView(gap(12));
         int flags = preferences.getInt("rule_flags", RULE_KEEP_OLD_CAL);
+
+        // Turning: used by every rule that turns, so it is not inside any rule.
+        LinearLayout turns = card();
+        turns.addView(cardHeader("Turning", "used by every rule"));
+        turns.addView(gap(6));
+        turns.addView(help("Spin speed = motor power whenever the robot turns in place: sharp-turn recovery, "
+                + "U-turn when the line ends, route steps, junction rule and IR count rule."));
+        turns.addView(gap(12));
+        pivotSpeedStep = new Stepper("Spin speed", "Motor power while turning in place", 10, 100,
+                preferences.getInt("pivot_speed", 35), "%", MINT, true);
+        pivotSpeedStep.onCommit = v -> { saveRuleOptions(); sendRuleOptions(true); };
+        turns.addView(pivotSpeedStep.view, full());
+        turns.addView(gap(14));
+        turnDelayStep = new Stepper("Turn delay", "Drive forward before a route, junction-rule or IR-count "
+                + "turn, so the wheels reach the junction", 0, 500, preferences.getInt("turn_delay", 100),
+                "ms", PURPLE, false);
+        turnDelayStep.onCommit = v -> {
+            preferences.edit().putInt("turn_delay", v).apply();
+            if (!connected) return;
+            if (running || startPending) showToast("Saved. Sent to the robot when it is stopped (Send all / route).");
+            else sendBytes(new byte[]{22, (byte)(v / 10)}, true);
+        };
+        turns.addView(turnDelayStep.view, full());
+        content.addView(turns, full());
+        content.addView(gap(12));
 
         // Line sensors: threshold + inverted line (white line on black)
         LinearLayout line = card();
@@ -1196,6 +1284,16 @@ public final class MainActivity extends Activity {
                 "The pattern must last this long (a junction is shorter)", 2, 50, "ms", PURPLE).view, full());
         advGroup(line).addView(invertOptions, full());
         updateInvertUi();
+        LinearLayout irAdv = advGroup(line);
+        irAdv.addView(gap(14));
+        irAdv.addView(txt("Side IR sensors", 14, TEXT, true));
+        irAdv.addView(gap(4));
+        irLiveLabel = txt("IR-L  ○      IR-R  ○", 13, MUTED, true);
+        irAdv.addView(irLiveLabel, full());
+        irAdv.addView(gap(12));
+        irAdv.addView(paramStepper(P_IR_STABLE, "IR stable time",
+                "The IR must stay on the line this long to count (and off it as long before the next one). "
+                + "Removes flicker so one line = one count. 0 = count every flicker.", 0, 50, "ms", PURPLE).view, full());
         content.addView(line, full());
         content.addView(gap(12));
 
@@ -1203,12 +1301,13 @@ public final class MainActivity extends Activity {
         LinearLayout sharp = card();
         sharpTurnSwitch = optionSwitch("Sharp turn recovery", "QTR edge or side IR • 90° turns at speed",
                 (flags & RULE_SHARP_TURN) != 0, sharp);
-        sharp.addView(gap(8));
-        sharp.addView(help("Line position goes 0 (under S1, far left) → 3500 (center) → 7000 (under S8, far right). "
+        LinearLayout sharpBody = ruleBody(sharp, () -> sharpTurnSwitch.isChecked());
+        sharpBody.addView(gap(8));
+        sharpBody.addView(help("Line position goes 0 (under S1, far left) → 3500 (center) → 7000 (under S8, far right). "
                 + "QTR: if the line was in the left edge zone and then the robot loses it → spin left in place "
                 + "(right motor forward, left backward) until the line is back near the center, then PID continues. "
                 + "The right edge mirrors it."));
-        LinearLayout sharpIrAdv = advGroup(sharp);
+        LinearLayout sharpIrAdv = advGroup(sharpBody);
         sharpIrAdv.addView(label("Use side IR to detect sharp turns"));
         sharpIrAdv.addView(paramSeg(P_SHARP_USE_IR, new String[]{"Off (QTR only)", "On (IR + QTR)"}).view, full());
         sharpIrAdv.addView(gap(6));
@@ -1218,25 +1317,13 @@ public final class MainActivity extends Activity {
                 + "IR memory it forgets the side line.\n"
                 + "3. If the QTR loses the line → spin RIGHT (the IR side goes before the QTR edge).\n"
                 + "4. The QTR ends the spin (line back near the center), then PID continues."));
-        sharpIrAdv.addView(gap(8));
-        irLiveLabel = txt("IR-L  ○      IR-R  ○", 13, MUTED, true);
-        sharpIrAdv.addView(irLiveLabel, full());
-        sharpIrAdv.addView(gap(12));
-        sharpIrAdv.addView(paramStepper(P_IR_STABLE, "IR stable time",
-                "The IR must stay black this long to count (and white as long before the next one). "
-                + "Removes flicker so one line = one count. 0 = count every flicker.", 0, 50, "ms", PURPLE).view, full());
         sharpIrAdv.addView(gap(12));
         sharpIrAdv.addView(paramStepper(P_IR_MEMORY, "IR memory",
                 "How long the IR side is remembered while the QTR still sees the line going straight. "
                 + "Raise if the robot misses turns, lower if it turns at side lines it should pass.",
                 5, 100, "ms", PURPLE).view, full());
-        sharpIrAdv.addView(gap(12));
-        pivotSpeedStep = new Stepper("Spin speed", "Motor power while turning in place", 10, 100,
-                preferences.getInt("pivot_speed", 35), "%", MINT, true);
-        pivotSpeedStep.onCommit = v -> { saveRuleOptions(); sendRuleOptions(true); };
-        sharp.addView(pivotSpeedStep.view, full());
-        sharp.addView(gap(14));
-        LinearLayout sharpEdgeAdv = advGroup(sharp);
+        LinearLayout sharpEdgeAdv = advGroup(sharpBody);
+        sharpEdgeAdv.addView(gap(14));
         sharpEdgeAdv.addView(paramStepper(P_EDGE_ZONE, "Edge zone",
                 "Line at position ≤ this (left) or ≥ 7000 − this (right) counts as at the edge",
                 1, 30, "", BLUE).view, full());
@@ -1251,21 +1338,22 @@ public final class MainActivity extends Activity {
         content.addView(sharp, full());
         content.addView(gap(12));
 
-        // Line ends (dead end)
+        // Line ends (dead end). OFF = setting value 3.
         LinearLayout dead = card();
-        dead.addView(cardHeader("When the line ends", "dead end"));
-        dead.addView(gap(6));
-        dead.addView(help("The line disappears while it was in the middle (not at an edge — that is a turn). "
+        paramRuleSwitch(P_DEAD_END_ACTION, "When the line ends", "dead end in the middle of the track", 3, 0, dead);
+        LinearLayout deadBody = ruleBody(dead, () -> isParamRuleOn(P_DEAD_END_ACTION, 3));
+        deadBody.addView(gap(8));
+        deadBody.addView(help("The line disappears while it was in the middle (not at an edge — that is a turn). "
                 + "The robot first drives straight for the time below, so a small gap is crossed. If the line "
-                + "is still gone, it does what you pick here."));
-        dead.addView(label("Then"));
-        dead.addView(paramSeg(P_DEAD_END_ACTION, new String[]{"U-turn", "Stop", "Route step", "Off"}).view, full());
-        dead.addView(gap(6));
-        dead.addView(help("U-turn: back up a little and spin until the line is found (default). "
+                + "is still gone, it does what you pick here. OFF: it searches toward the side it last saw the line."));
+        deadBody.addView(label("Then"));
+        deadBody.addView(paramChoice(P_DEAD_END_ACTION, new String[]{"U-turn", "Stop", "Route step"}, 0).view, full());
+        deadBody.addView(gap(6));
+        deadBody.addView(help("U-turn: back up a little and spin until the line is found. "
                 + "Stop: the robot stops. Route step: run the next Competition route step (route ON only, "
-                + "otherwise U-turn). Off: search like before."));
-        dead.addView(gap(12));
-        dead.addView(paramStepper(P_DEAD_END_CONFIRM, "Line gone for",
+                + "otherwise U-turn)."));
+        deadBody.addView(gap(12));
+        deadBody.addView(paramStepper(P_DEAD_END_CONFIRM, "Line gone for",
                 "Drive straight this long before deciding the line really ended. Raise it if the track "
                 + "has gaps.", 1, 50, "ms", BLUE).view, full());
         content.addView(dead, full());
@@ -1273,15 +1361,38 @@ public final class MainActivity extends Activity {
 
         // Junction rule (setting 28): always left / right at junctions, route OFF.
         LinearLayout jr = card();
-        jr.addView(cardHeader("At junctions", "when Competition route is OFF"));
-        jr.addView(gap(6));
-        jr.addView(help("Pick which way the robot always goes at a junction (T, left T, right T, cross). "
+        paramRuleSwitch(P_JUNCTION_PREFER, "Junction rule", "always the same way • route OFF", 0, 1, jr);
+        LinearLayout jrBody = ruleBody(jr, () -> isParamRuleOn(P_JUNCTION_PREFER, 0));
+        jrBody.addView(gap(8));
+        jrBody.addView(help("At every junction (T, left T, right T, cross) the robot goes the way you pick. "
                 + "If that side has no path it goes straight, and if there is no straight path either it takes "
-                + "the other side. Corners and curves are followed as usual. Off = no junction rule. "
-                + "Turn Competition route ON to use programmed steps instead (the route wins)."));
-        jr.addView(gap(10));
-        jr.addView(paramSeg(P_JUNCTION_PREFER, new String[]{"Off", "Always left", "Always right"}).view, full());
+                + "the other side. Corners and curves are followed as usual. Competition route ON wins."));
+        jrBody.addView(gap(10));
+        jrBody.addView(paramChoice(P_JUNCTION_PREFER, new String[]{"Always left", "Always right"}, 1).view, full());
         content.addView(jr, full());
+        content.addView(gap(12));
+
+        // IR count rule (settings 42..44): one turn, at the Nth detection of one side IR.
+        LinearLayout irc = card();
+        paramRuleSwitch(P_IRC_SIDE, "IR count rule", "turn at one counted junction • route OFF", 0, 2, irc);
+        LinearLayout ircBody = ruleBody(irc, () -> isParamRuleOn(P_IRC_SIDE, 0));
+        ircBody.addView(gap(8));
+        ircBody.addView(help("Turns at ONE place, picked by a side IR counter. Example: IR right, 12, Turn right = "
+                + "when the right IR sees a line for the 12th time since START, the robot turns right there. "
+                + "Do a test run first and note the IR count at that junction (counters restart at every START, "
+                + "see below). Uses the turn delay and spin speed at the top. Works with Competition route OFF; "
+                + "with the junction rule ON too, this rule wins at that one place."));
+        ircBody.addView(label("Count with"));
+        ircBody.addView(paramChoice(P_IRC_SIDE, new String[]{"IR left", "IR right"}, 1).view, full());
+        ircBody.addView(gap(12));
+        ircBody.addView(paramStepper(P_IRC_COUNT, "At detection number",
+                "Counted since START — the same number as that IR's counter", 1, 255, "", MINT).view, full());
+        ircBody.addView(label("Then"));
+        ircBody.addView(paramChoice(P_IRC_ACTION, new String[]{"Turn left", "Turn right", "U-turn"}, 1).view, full());
+        ircBody.addView(gap(10));
+        ircLiveLabel = txt("Counted now: IR left —   IR right —", 13, MUTED, true);
+        ircBody.addView(ircLiveLabel, full());
+        content.addView(irc, full());
         content.addView(gap(12));
 
         content.addView(buildRouteCard(flags), full());
@@ -1294,26 +1405,27 @@ public final class MainActivity extends Activity {
         LinearLayout c = card();
         routeSwitch = optionSwitch("Competition route", "Follow the programmed steps at junctions",
                 (flags & RULE_ROUTE) != 0, c);
-        c.addView(gap(10));
-        c.addView(help("Steps are used ONLY at junctions: T, left T (left + straight), right T (right + straight) "
+        LinearLayout b = ruleBody(c, () -> routeSwitch.isChecked());
+        b.addView(gap(10));
+        b.addView(help("Steps are used ONLY at junctions: T, left T (left + straight), right T (right + straight) "
                 + "and cross (and a box, if the track has one). 90° corners and curves are turned by themselves "
                 + "and never use a step. With \"Side IR must also see a side path\" ON (Advanced route settings), "
                 + "a side path next to a straight line only counts when that side's IR saw it, so curves never "
                 + "use a step. When the line ends: see the card above. If Sharp turn recovery is ON it also "
                 + "helps on sharp curves that are not junctions."));
-        c.addView(gap(16));
+        b.addView(gap(16));
 
         LinearLayout head = row();
         head.addView(txt("Route steps", 14, TEXT, true), weighted());
         routeSummary = txt("", 11, MUTED, false);
         head.addView(routeSummary);
-        c.addView(head, full());
-        c.addView(gap(4));
-        c.addView(help("Tap a step to change it, ✕ to delete it."));
-        c.addView(gap(8));
+        b.addView(head, full());
+        b.addView(gap(4));
+        b.addView(help("Tap a step to change it, ✕ to delete it."));
+        b.addView(gap(8));
         routeListView = col();
-        c.addView(routeListView, full());
-        c.addView(gap(10));
+        b.addView(routeListView, full());
+        b.addView(gap(10));
         LinearLayout edit = row();
         Button add = button("Add step", PANEL_ALT, TEXT);
         add.setOnClickListener(v -> editRouteStep(-1));
@@ -1327,10 +1439,10 @@ public final class MainActivity extends Activity {
                     routeSteps.clear(); routeNotes.clear(); saveRouteLocal(); renderRoute();
                 }).show());
         edit.addView(clear, new LinearLayout.LayoutParams(0, dp(46), 1f));
-        c.addView(edit, full());
-        c.addView(gap(16));
+        b.addView(edit, full());
+        b.addView(gap(16));
 
-        LinearLayout routeAdv = collapsible(advGroup(c), "Advanced route settings");
+        LinearLayout routeAdv = collapsible(advGroup(b), "Advanced route settings");
         routeAdv.addView(paramStepper(P_BOX_DETECT, "Box detection",
                 "Whole sensor array dark this long = inside a box", 5, 100, "ms", BLUE).view, full());
         routeAdv.addView(gap(12));
@@ -1358,15 +1470,12 @@ public final class MainActivity extends Activity {
         routeAdv.addView(gap(12));
         routeAdv.addView(paramStepper(P_JUNCTION_CONFIRM, "Confirm readings",
                 "Pattern must be seen this many readings in a row (1 reading = 5 ms)", 1, 10, "", BLUE).view, full());
-        c.addView(gap(10));
-        turnDelayStep = new Stepper("Turn delay", "Drive forward before turning, so the wheels reach the junction",
-                0, 500, preferences.getInt("turn_delay", 100), "ms", PURPLE, false);
-        turnDelayStep.onCommit = v -> preferences.edit().putInt("turn_delay", v).apply();
-        c.addView(turnDelayStep.view, full());
-        c.addView(gap(16));
+        b.addView(gap(10));
+        b.addView(help("Turn delay and spin speed: Turning card at the top."));
+        b.addView(gap(12));
         Button send = button("Send route to robot", MINT, BG);
         send.setOnClickListener(v -> sendRoute());
-        c.addView(send, new LinearLayout.LayoutParams(-1, dp(50)));
+        b.addView(send, new LinearLayout.LayoutParams(-1, dp(50)));
 
         loadRouteLocal();
         renderRoute();
@@ -1557,6 +1666,7 @@ public final class MainActivity extends Activity {
         if (routeSwitch != null) routeSwitch.setChecked((flags & RULE_ROUTE) != 0);
         if (irTurnSwitch != null) irTurnSwitch.setChecked((flags & RULE_IR_TURN) != 0);
         bindingRules = false;
+        refreshRuleCards();
         if (pivot >= 10 && pivot <= 100) pivotSpeedStep.set(pivot);
         saveRuleOptions();
     }
@@ -2018,6 +2128,7 @@ public final class MainActivity extends Activity {
         blurInputs();
         kp.saveLocal(); ki.saveLocal(); kd.saveLocal(); speed.saveLocal(); saveRuleOptions();
         sendBytes(settingsBytes(), true);
+        if (!running && !startPending) sendBytes(new byte[]{22, (byte)(turnDelayStep.get() / 10)}, false);
         sendAllParams();
         addEvent("Sent PID, speed and rule settings. The robot saves them after 2 s.");
         showToast("Sent to robot");
@@ -2474,6 +2585,8 @@ public final class MainActivity extends Activity {
                     (payload[2] & 255) | ((payload[3] & 255) << 8),
                     payload[4] & 255, payload[5] & 255, payload[6] & 255, payload[7] & 255};
             for (int i = 0; i < 6; i++) counterViews[i].setText(String.valueOf(v[i]));
+            if (ircLiveLabel != null)
+                ircLiveLabel.setText("Counted now: IR left " + v[0] + "   IR right " + v[1]);
             if (payload.length >= 18)
                 for (int k = 0; k < 4; k++) counterViews[6 + k].setText(String.valueOf(payload[14 + k] & 255));
             if (payload.length >= 14) showActivity(payload[12] & 255, payload[13] & 255);

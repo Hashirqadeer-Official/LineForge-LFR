@@ -27,8 +27,9 @@
     JUNCTION_USE_IR: 29, SENSOR_OFF: 30, SHARP_USE_IR: 31, DEAD_END_ACTION: 32,
     DEAD_END_CONFIRM: 33, IR_MEMORY: 34, RELATIVE: 35, REL_CONTRAST: 36, SMOOTH: 37,
     CURVE_SLOW: 38, CURVE_SPEED: 39, D_FILTER: 40, ACCEL: 41,
+    IRC_SIDE: 42, IRC_COUNT: 43, IRC_ACTION: 44,
   };
-  const PARAM_COUNT = 41;
+  const PARAM_COUNT = 44;
   // [min, max, default] exactly as PARAM_DEFS in the firmware.
   const PARAM_DEFS = [
     [0, 0, 0],
@@ -39,6 +40,7 @@
     [1, 5, 3], [0, 50, 4], [0, 30, 3], [0, 3, 0], [0, 1, 1], [0, 255, 0], [0, 1, 1],
     [0, 3, 0], [1, 50, 5], [5, 100, 20], [0, 1, 1], [5, 80, 40], [0, 3, 1],
     [0, 1, 0], [20, 100, 60], [0, 2, 0], [0, 20, 0],
+    [0, 2, 0], [1, 255, 1], [1, 3, 1],
   ];
 
   const START_PULSE_MS = 0;     // start kick off (was 180)
@@ -130,6 +132,7 @@
       this.irEdge = 0; this.sharpIrEdge = 0; this.sharpIrWhiteMs = 0;
       this.lineInverted = false; this.invertPatternSinceMs = 0;
       this.counters = this.newCounters();
+      this.ircPending = false;
       this.flagGap = this.flagJunction = this.flagLeftTurn = this.flagRightTurn = false;
       this.flagIrLeft = this.flagIrRight = false;
       this.lineWasLost = false;
@@ -300,6 +303,12 @@
         case EV_INVERTED_ON:
         case EV_INVERTED_OFF: if (c.inversions < 255) c.inversions++; break;
       }
+      // IR count rule (route OFF): the chosen IR counter reached the set number.
+      const side = this.params[P.IRC_SIDE];
+      if (this.robotOn && side !== 0 && !(this.ruleFlags & RULE_ROUTE) &&
+          ((ev === EV_IR_LEFT && side === 1 && c.irLeft === this.params[P.IRC_COUNT]) ||
+           (ev === EV_IR_RIGHT && side === 2 && c.irRight === this.params[P.IRC_COUNT])))
+        this.ircPending = true;
     }
 
     resetCounters() {
@@ -313,6 +322,16 @@
       this.sharpIrEdge = 0;
       this.irLeftRose = this.irRightRose = false;
       this.cycleIrLeftRose = this.cycleIrRightRose = false;
+      this.ircPending = false;
+    }
+
+    irCountRuleTurn() {
+      const a = this.params[P.IRC_ACTION];
+      this.log('IR count rule: ' + (this.params[P.IRC_SIDE] === 1 ? 'IR-L' : 'IR-R') + ' detection ' +
+        this.params[P.IRC_COUNT] + ' -> ' + (a === 1 ? 'turn left' : a === 2 ? 'turn right' : 'U-turn'));
+      this.resetJunction();
+      if (a === 3) this.routeStartTurn(1, true);
+      else this.routeStartTurn(a === 1 ? -1 : 1, false);
     }
 
     activityCode() {
@@ -733,7 +752,18 @@
             return false;
           }
           if (this.jDoneType === JT_LEFT_CORNER || this.jDoneType === JT_RIGHT_CORNER) {
-            this.routeStartTurn(this.jDoneType === JT_LEFT_CORNER ? -1 : 1, false);
+            const dir = this.jDoneType === JT_LEFT_CORNER ? -1 : 1;
+            if (!(this.ruleFlags & RULE_ROUTE)) {
+              // Junction rule: a corner is not a junction; PID / sharp turn take it.
+              this.lastSeenSide = dir;
+              if (this.ruleFlags & RULE_SHARP_TURN) this.lastEdge = dir;
+              this.deadEndArmed = false;
+              this.deadEndChecking = false;
+              this.robotEvent(dir < 0 ? EV_LEFT_TURN : EV_RIGHT_TURN);
+              this.routeBackToFollow();
+              return false;
+            }
+            this.routeStartTurn(dir, false);   // route: only one way, no step used
             return true;
           }
           if (this.jDoneType !== JT_NONE) {
@@ -868,6 +898,10 @@
 
       this.updateInversion(calibrated);
       this.updateLineEvents(calibrated, total);
+      if (this.ircPending && this.pivotDir === 0 && (this.routeState === RS_FOLLOW || this.routeState === RS_JUNCTION)) {
+        this.ircPending = false;
+        if (!(this.ruleFlags & RULE_ROUTE)) this.irCountRuleTurn();
+      }
 
       if ((this.ruleFlags & RULE_ROUTE) || this.junctionRuleOn()) {
         if (this.routeStep(calibrated, total)) return;

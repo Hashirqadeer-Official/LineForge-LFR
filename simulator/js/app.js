@@ -273,7 +273,7 @@
   // Rule settings (ids 1..41), scaled like the app.
   const groupTarget = {
     'Speed': 'paramsSpeed', 'PID': 'paramsPID', 'Line sensors': 'paramsRules', 'Sharp turn': 'paramsRules',
-    'When the line ends': 'paramsRules', 'At junctions': 'paramsRoute', 'Route': 'paramsRoute',
+    'When the line ends': 'paramsRules', 'IR count rule': 'paramsRules', 'At junctions': 'paramsRoute', 'Route': 'paramsRoute',
   };
   const advRows = [];
   const lastGroupIn = {};
@@ -288,7 +288,7 @@
     const scale = S.PARAM_SCALE[p.id];
     let row;
     if (Array.isArray(p.kind)) {
-      row = el(`<div class="row"><label>${p.label}</label><select>${p.kind.map((k, i) => `<option value="${i}">${k}</option>`).join('')}</select></div>`);
+      row = el(`<div class="row"><label>${p.label}</label><select>${p.kind.map((k, i) => `<option value="${i + (p.base || 0)}">${k}</option>`).join('')}</select></div>`);
       const sel = row.querySelector('select');
       sel.value = st.params[p.id];
       sel.onchange = () => { st.params[p.id] = +sel.value; changed(); };

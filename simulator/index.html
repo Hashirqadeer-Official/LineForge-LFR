@@ -157,9 +157,11 @@
         <div class="warn" id="irWarn">The side IR sensors follow the line colour: with <b>White line</b> they report
           "line" over the white tape, like the QTR. On the real track, check that the IR modules switch cleanly on white
           (adjust their sensitivity knob). If they don't, set both side-IR options to Off.</div>
+        <h3>Spin speed</h3>
+        <div class="row"><label>Spin speed (every turn in place)</label><input type="number" id="pivotSpeed" min="10" max="100"><span class="unit">%</span></div>
+        <div class="help">Used by sharp-turn recovery, U-turns, route turns, the junction rule and the IR count rule.</div>
         <h3>Sharp turn recovery</h3>
         <div class="row"><label>Sharp turn recovery</label><select id="sharpTurn"><option value="1">On</option><option value="0">Off</option></select></div>
-        <div class="row"><label>Spin speed</label><input type="number" id="pivotSpeed" min="10" max="100"><span class="unit">%</span></div>
         <div id="paramsRules"></div>
       </div>
 

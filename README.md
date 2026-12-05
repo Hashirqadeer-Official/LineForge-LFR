@@ -19,7 +19,9 @@ The phone talks to the ESP32-S3's **built-in Bluetooth Low Energy** using the No
 - **Sharp turn recovery:** uses the QTR edge, optionally helped by the side IR sensors. The spin always ends with the QTR.
 - **Junction detection:** T, left T, right T, cross, corners and boxes, with optional IR confirmation and look-ahead. Each type has its own counter in the app.
 - **Competition route:** programmable steps (left, right, straight, U-turn, finish), used only at junctions. With the side-IR option on, a side path must also be seen by that side's IR, so curves never use a step. Corners and curves are followed automatically.
-- **Junction rule (route off, off by default):** always left or always right at every junction (falls back to straight, then the other side). Useful when a track always turns the same way.
+- **Junction rule (route off, off by default):** always left or always right at every junction (falls back to straight, then the other side). 90° corners are left to PID / sharp-turn recovery. Useful when a track always turns the same way.
+- **IR count rule (route off, off by default):** one turn at one place on the map: when the chosen side IR (left or right) reaches its Nth detection since START, turn left, turn right or U-turn there. Read the IR counter at that junction in a test run first.
+- **Turning (Rules tab, top):** the spin speed and turn delay are shared by every rule that turns, so they are no longer inside one rule. Each rule's details are shown only while it is ON.
 - **When the line ends:** U-turn (default), stop, next route step, or off.
 - **White line on black floor:** normal, auto-detect or always inverted. The side IR sensors follow the same setting, so with a white line they report "line" over the white tape.
 - **Live rule status:** what the robot is doing now and why, also written to the Log.
@@ -67,6 +69,7 @@ The stop acts on the first contact; button bounce is filtered, so one press is a
 | Side IR left / right (digital, HIGH = black) | 14 / 4 |
 | RGB status LED | 48 (use 38 on DevKitC-1 v1.1) |
 | BOOT button | 0 |
+| OLED SSD1306 128×64 I²C (optional, shows "Team: Letsse" with a slow animation, mounted rotated 180°): SCL, SDA | 1, 2 |
 
 **Mirrored mounting (handled in software).** On this robot the QTR array is mounted mirrored and the motor channels are swapped. The settings `P_SENSOR_FLIP` and `P_MOTOR_SWAP` (both on by default) correct this, so in the app **S1 = the robot's left** and "left motor" = the left wheel.
 
@@ -107,11 +110,11 @@ The stop acts on the first contact; button bounce is filtered, so one press is a
 | 13 / 14 | 0–100 | Base / max speed % |
 | 15 / 16 | 1–10 s / 10–100 % | Auto-calibration time / speed |
 | 17 | bits | Rules: bit 0 sharp turn, bit 1 keep previous calibration, bit 2 route mode |
-| 18 | 10–100 | Sharp-turn spin speed % |
+| 18 | 10–100 | Spin speed % (every turn in place: sharp turn, U-turn, route, junction and IR count rules) |
 | 19 | 0 | Load the calibration saved in NVS |
 | 20 / 21 | n / step | Route upload: length, then each step (`action << 4`): 1 left, 2 right, 3 straight, 4 U-turn, 7 finish (5 and 6, the old wait steps, were removed and now finish) |
 | 22 | value | Turn delay, value × 10 ms |
-| 23 / 24 | id / value | Select a setting / set it (settings table in the firmware, ids 1–41; 28 = junction rule (0 off, 1 always left, 2 always right), 38 = speed on curves, 39 = curve speed %, 40 = D filter, 41 = acceleration × 100 ms). The app only writes ids the robot reported in frame 0x54 |
+| 23 / 24 | id / value | Select a setting / set it (settings table in the firmware, ids 1–44; 28 = junction rule (0 off, 1 always left, 2 always right), 38 = speed on curves, 39 = curve speed %, 40 = D filter, 41 = acceleration × 100 ms, 42–44 = IR count rule: side (0 off, 1 IR left, 2 IR right), detection number, action (1 left, 2 right, 3 U-turn)). The app only writes ids the robot reported in frame 0x54 |
 | 26 | 0 | Send all settings (frame 0x54) |
 | 27 | 0 | Reset counters |
 | 28 | 1–10 | Wheel-balance test: drive straight for N seconds |

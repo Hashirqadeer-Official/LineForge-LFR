@@ -65,11 +65,13 @@
     [23,id] select setting id (see PARAM table)   [24,value] set it
     [26,0] send all settings (frame type 54)      [27,0] reset counters
     [28,s] wheel-balance test: drive straight at base speed for s seconds (1..10), no PID
-    Type 54: settings, one byte per setting id 1..PARAM_COUNT (41; the app
+    Type 54: settings, one byte per setting id 1..PARAM_COUNT (44; the app
              only writes ids the robot reported, so older firmware stays safe).
              38/39 = speed on curves (off by default) / curve speed % of base,
              40 = D filter (0 off, 1 light, 2 medium), 41 = acceleration
-             ramp x100 ms (0 off). All new options are off by default.
+             ramp x100 ms (0 off), 42..44 = IR count rule (side 0 off /
+             1 IR-L / 2 IR-R, detection number, action 1 left / 2 right /
+             3 U-turn). All new options are off by default.
     Type 55: counters (18 bytes; 14..17 = T, left T, right T, cross): IR-L count u16, IR-R count u16, junctions, left turns,
              right turns, gaps, flags (bit0 IR-L sees black, bit1 IR-R,
              bit2 line inverted), inversions.
@@ -103,6 +105,7 @@
 #include <BLEServer.h>
 #include <BLEUtils.h>
 #include <BLE2902.h>
+#include <Wire.h>
 
 // Arduino auto-generates function prototypes near the top of the sketch;
 // declare the record types early so those prototypes compile.
@@ -122,6 +125,12 @@ const bool WAIT_FOR_APP = true;
 // true  = calibrate (2 s white + 5 s sweep) every time the robot is switched on.
 const bool CALIBRATE_AT_BOOT = false;
 const int RGB_LED_PIN = 48;              // use 38 for official DevKitC-1 v1.1
+// I2C OLED (SSD1306 128x64, address 0x3C): "Team: Letsse" with a slow animation,
+// drawn by its own task on core 0, so the line-following loop is never slowed.
+// If no OLED is connected the robot works exactly as before.
+const int OLED_SCL = 1, OLED_SDA = 2;
+const uint8_t OLED_ADDR = 0x3C;
+const bool OLED_UPSIDE_DOWN = true;      // OLED mounted upside down: rotate 180°
 // Default speeds (percent of full PWM). The app can change them (commands
 // 13/14); the app's values are saved in NVS and used after the next boot.
 const int DEFAULT_BASE_SPEED = 25;      // forward speed in PID mode
@@ -189,7 +198,10 @@ const uint8_t P_CURVE_SLOW = 38;        // 1 = slow the PID cruising speed down 
 const uint8_t P_CURVE_SPEED = 39;       // % of base speed used when the line is far off center
 const uint8_t P_D_FILTER = 40;          // derivative filter: 0 off, 1 light (8 ms), 2 medium (20 ms)
 const uint8_t P_ACCEL = 41;             // x100 ms: cruising speed 50 % -> 100 % of base after start/turns (0 = off)
-const uint8_t PARAM_COUNT = 41;
+const uint8_t P_IRC_SIDE = 42;          // IR count rule: 0 off, 1 IR-left counter, 2 IR-right counter
+const uint8_t P_IRC_COUNT = 43;         // ... at this detection number (counted since START)
+const uint8_t P_IRC_ACTION = 44;        // ... do: 1 turn left, 2 turn right, 3 U-turn
+const uint8_t PARAM_COUNT = 44;
 struct ParamDef { uint8_t minV, maxV, def; };
 const ParamDef PARAM_DEFS[PARAM_COUNT + 1] = {
   {0, 0, 0},       // 0 unused
@@ -234,6 +246,9 @@ const ParamDef PARAM_DEFS[PARAM_COUNT + 1] = {
   {20, 100, 60},   // 39 curve speed 60 % of base speed
   {0, 2, 0},       // 40 D filter: off
   {0, 20, 0},      // 41 acceleration ramp: off (1..20 = 0.1..2.0 s)
+  {0, 2, 0},       // 42 IR count rule: off
+  {1, 255, 1},     // 43 IR count rule: at the 1st detection
+  {1, 3, 1},       // 44 IR count rule: turn left
 };
 uint8_t params[PARAM_COUNT + 1];
 uint8_t selectedParam = 0;
@@ -506,6 +521,7 @@ bool standaloneMode = false;
 // background (camera), so the heartbeat is not required; a lost BLE link
 // (the app was closed) still stops the robot.
 bool backgroundRun = false;
+bool ircPending = false;     // IR count rule: the chosen IR reached its count, turn now
 bool smoothReady = false;            // sensor smoothing has a first value (cleared at START)
 bool pidLast = false;
 bool startPulseActive = false;
@@ -635,6 +651,7 @@ struct ParamRecordOld {
   uint32_t checksum;
 };
 static_assert(PARAM_COUNT < PARAM_SLOTS, "too many settings for the NVS record");
+static_assert(PARAM_COUNT <= 48, "settings frame 0x54 holds at most 48 settings (sendFramed / app MAX_PAYLOAD)");
 
 struct RouteRecord {
   uint32_t magic;
@@ -1651,6 +1668,190 @@ void checkBootButton() {
   }
 }
 
+// ---------------- OLED: team name + animation ----------------
+// "Team:" small at the top left, "Letsse" large in the middle, and a slow
+// background animation that never repeats: every 10-20 s a random effect
+// (twinkling stars, snow, waves, orbiting dots, bubbles) starts with random
+// speed, size and direction. The text is never covered by the animation.
+// The drawing runs in its own low-priority task on core 0; the line-following
+// loop runs on core 1, so it never waits for the display.
+static uint8_t oledFb[1024];             // 128 x 64 pixels, 8 pages of 128 bytes
+
+static bool oledCmds(const uint8_t *c, size_t n) {
+  Wire.beginTransmission(OLED_ADDR);
+  Wire.write(0x00);                       // control byte: commands follow
+  for (size_t i = 0; i < n; i++) Wire.write(c[i]);
+  return Wire.endTransmission() == 0;
+}
+
+static void oledSend() {
+  for (int page = 0; page < 8; page++) {
+    const uint8_t pos[] = {(uint8_t)(0xB0 | page), 0x00, 0x10};
+    oledCmds(pos, sizeof(pos));
+    for (int x = 0; x < 128; x += 32) {
+      Wire.beginTransmission(OLED_ADDR);
+      Wire.write(0x40);                   // control byte: display data follows
+      Wire.write(&oledFb[page * 128 + x], 32);
+      Wire.endTransmission();
+    }
+  }
+}
+
+static inline void oledPx(int x, int y) {
+  if ((unsigned)x < 128 && (unsigned)y < 64) oledFb[(y >> 3) * 128 + x] |= 1 << (y & 7);
+}
+
+static void oledClearBox(int x0, int y0, int x1, int y1) {
+  for (int y = max(y0, 0); y <= min(y1, 63); y++)
+    for (int x = max(x0, 0); x <= min(x1, 127); x++) oledFb[(y >> 3) * 128 + x] &= ~(1 << (y & 7));
+}
+
+static const uint8_t *oledGlyph(char ch) {   // 5x7 font, only the letters we need
+  static const uint8_t L[5] = {0x7F, 0x40, 0x40, 0x40, 0x40};
+  static const uint8_t E[5] = {0x38, 0x54, 0x54, 0x54, 0x18};
+  static const uint8_t T[5] = {0x04, 0x3F, 0x44, 0x40, 0x20};
+  static const uint8_t S[5] = {0x48, 0x54, 0x54, 0x54, 0x20};
+  static const uint8_t BIG_T[5] = {0x01, 0x01, 0x7F, 0x01, 0x01};
+  static const uint8_t A[5] = {0x20, 0x54, 0x54, 0x54, 0x78};
+  static const uint8_t M[5] = {0x7C, 0x04, 0x18, 0x04, 0x78};
+  static const uint8_t COLON[5] = {0x00, 0x36, 0x36, 0x00, 0x00};
+  switch (ch) {
+    case 'L': return L; case 'e': return E; case 't': return T; case 's': return S;
+    case 'T': return BIG_T; case 'a': return A; case 'm': return M; case ':': return COLON;
+  }
+  return nullptr;
+}
+
+static void oledText(int x, int y, const char *s, int scale) {
+  for (; *s; s++, x += 6 * scale) {
+    const uint8_t *g = oledGlyph(*s);
+    if (!g) continue;
+    for (int cx = 0; cx < 5; cx++)
+      for (int cy = 0; cy < 7; cy++)
+        if (g[cx] >> cy & 1)
+          for (int i = 0; i < scale; i++)
+            for (int j = 0; j < scale; j++) oledPx(x + cx * scale + i, y + cy * scale + j);
+  }
+}
+
+static float oledRnd(float a, float b) { return a + (b - a) * (esp_random() / 4294967296.0f); }
+
+const int OLED_DOTS = 24;
+static float dotX[OLED_DOTS], dotY[OLED_DOTS], dotV[OLED_DOTS], dotP[OLED_DOTS];
+static uint8_t fxKind = 255;
+static uint32_t fxUntilMs = 0;
+static float fxA, fxB, fxC, fxD;          // random look of the current effect
+
+static void oledNewEffect() {
+  uint8_t k;
+  do k = esp_random() % 5; while (k == fxKind);
+  fxKind = k;
+  fxUntilMs = millis() + (uint32_t)oledRnd(10000, 20000);
+  fxA = oledRnd(0, 1); fxB = oledRnd(0, 1); fxC = oledRnd(0, 6.283f); fxD = oledRnd(0, 1);
+  for (int i = 0; i < OLED_DOTS; i++) {
+    dotX[i] = oledRnd(0, 128); dotY[i] = oledRnd(0, 64);
+    dotV[i] = oledRnd(0.1f, 0.5f); dotP[i] = oledRnd(0, 6.283f);
+  }
+}
+
+static void oledFrame() {
+  if ((int32_t)(millis() - fxUntilMs) >= 0) oledNewEffect();
+  const float t = millis() / 1000.0f;
+  memset(oledFb, 0, sizeof(oledFb));
+
+  switch (fxKind) {
+    case 0: {                             // twinkling stars drifting sideways
+      const float dir = fxA < 0.5f ? -1 : 1;
+      for (int i = 0; i < OLED_DOTS; i++) {
+        dotX[i] += dir * dotV[i] * 0.5f;
+        if (dotX[i] < 0) dotX[i] += 128; else if (dotX[i] >= 128) dotX[i] -= 128;
+        const float s = sinf(t * (1 + dotV[i] * 3) + dotP[i]);
+        const int x = (int)dotX[i], y = (int)dotY[i];
+        if (s > 0) oledPx(x, y);
+        if (s > 0.85f) { oledPx(x - 1, y); oledPx(x + 1, y); oledPx(x, y - 1); oledPx(x, y + 1); }
+      }
+      break;
+    }
+    case 1: {                             // snow falling (or bubbles rising)
+      const bool down = fxA < 0.5f;
+      for (int i = 0; i < OLED_DOTS; i++) {
+        dotY[i] += down ? dotV[i] : -dotV[i];
+        dotX[i] += sinf(t + dotP[i]) * 0.15f;
+        if (dotY[i] >= 64) { dotY[i] = 0; dotX[i] = oledRnd(0, 128); }
+        if (dotY[i] < 0) { dotY[i] = 63; dotX[i] = oledRnd(0, 128); }
+        oledPx((int)dotX[i], (int)dotY[i]);
+        if (dotV[i] > 0.35f) oledPx((int)dotX[i], (int)dotY[i] + (down ? -1 : 1));
+      }
+      break;
+    }
+    case 2: {                             // two slow waves, top and bottom
+      const float amp = 2 + fxA * 4, freq = 0.04f + fxB * 0.08f, speed = 0.6f + fxD * 1.2f;
+      for (int x = 0; x < 128; x++) {
+        oledPx(x, (int)(57 + amp * sinf(x * freq + t * speed + fxC)));
+        if (x % 2 == 0) oledPx(x, (int)(16 + amp * 0.5f * sinf(x * freq * 1.5f - t * speed * 0.7f)));
+      }
+      break;
+    }
+    case 3: {                             // dots orbiting around the name
+      const int n = 3 + (int)(fxA * 4);
+      const float speed = (0.4f + fxB * 0.6f) * (fxD < 0.5f ? -1 : 1);
+      for (int j = 0; j < n; j++)
+        for (int k = 0; k < 6; k++) {
+          const float a = t * speed + j * 6.283f / n + fxC - k * 0.06f * speed;
+          const int x = (int)(64 + 60 * cosf(a)), y = (int)(37 + 25 * sinf(a));
+          oledPx(x, y);
+          if (k == 0) { oledPx(x + 1, y); oledPx(x, y + 1); oledPx(x + 1, y + 1); }
+        }
+      break;
+    }
+    default: {                            // bubbles growing and popping
+      for (int i = 0; i < 6; i++) {
+        dotV[i] += 0.2f;
+        if (dotV[i] > 4 + dotP[i] * 1.3f) {
+          dotV[i] = 0; dotP[i] = oledRnd(0, 6.283f);
+          dotX[i] = oledRnd(0, 128); dotY[i] = oledRnd(0, 64);
+        }
+        const float r = dotV[i];
+        const int steps = 8 + (int)(r * 6);
+        for (int s = 0; s < steps; s++)
+          oledPx((int)(dotX[i] + r * cosf(s * 6.283f / steps)), (int)(dotY[i] + r * sinf(s * 6.283f / steps)));
+      }
+      break;
+    }
+  }
+
+  // Text on top, with a clear margin so it always stays readable.
+  // On yellow/blue two-colour modules the top 16 rows (with "Team:") are yellow.
+  oledClearBox(0, 0, 33, 10);
+  oledText(2, 2, "Team:", 1);
+  oledClearBox(8, 24, 119, 50);
+  oledText(11, 27, "Letsse", 3);
+  oledSend();
+}
+
+static void oledTask(void *) {
+  for (;;) {
+    oledFrame();
+    vTaskDelay(pdMS_TO_TICKS(70));        // about 10 frames per second: slow and smooth
+  }
+}
+
+void oledBegin() {
+  Wire.begin(OLED_SDA, OLED_SCL, 400000);
+  Wire.setTimeOut(20);
+  const uint8_t init[] = {
+    0xAE, 0xD5, 0x80, 0xA8, 0x3F, 0xD3, 0x00, 0x40, 0x8D, 0x14, 0x20, 0x02,
+    (uint8_t)(OLED_UPSIDE_DOWN ? 0xA0 : 0xA1), (uint8_t)(OLED_UPSIDE_DOWN ? 0xC0 : 0xC8),
+    0xDA, 0x12, 0x81, 0xCF, 0xD9, 0xF1, 0xDB, 0x40, 0xA4, 0xA6};
+  if (!oledCmds(init, sizeof(init))) { Serial.println("OLED not found (optional)"); return; }
+  oledFrame();                            // first frame before switching the panel on
+  const uint8_t on[] = {0xAF};
+  oledCmds(on, sizeof(on));
+  // Core 0, priority 1: below BLE, and never on the line-following core.
+  xTaskCreatePinnedToCore(oledTask, "oled", 4096, nullptr, 1, nullptr, 0);
+  Serial.println("OLED: Team: Letsse (animated)");
+}
+
 void setup() {
   pinMode(AIN1, OUTPUT); pinMode(AIN2, OUTPUT);
   pinMode(BIN1, OUTPUT); pinMode(BIN2, OUTPUT);
@@ -1671,6 +1872,7 @@ void setup() {
   Serial.printf("Reset reason: %d%s\n", bootResetReason,
                 bootResetReason == ESP_RST_BROWNOUT
                     ? "  (BROWNOUT: battery voltage dropped, often when motors start)" : "");
+  oledBegin();
   BT.begin(BLE_DEVICE_NAME);
   Serial.printf("BLE advertising as \"%s\" (Nordic UART Service)\n", BLE_DEVICE_NAME);
 
@@ -1726,8 +1928,9 @@ void setup() {
 // The robot follows the line with PID. When the junction detector (see
 // updateJunction) sees a junction shape it drives straight across it,
 // then decides:
-//   - only one side and nothing ahead = plain 90-degree corner: turn there
-//     automatically (no route step used);
+//   - only one side and nothing ahead = plain 90-degree corner (not a
+//     junction): route ON turns there itself (no route step used); with the
+//     junction rule, PID / sharp-turn recovery take it as with the rule off;
 //   - otherwise (branch with a straight path, T, cross, or a box)
 //     = run the next route step (route ON), or the junction rule (route
 //     OFF, P_JUNCTION_PREFER: always left / always right).
@@ -1852,7 +2055,20 @@ bool routeStep(const int *cal, int32_t total) {
         return false;
       }
       if (jDoneType == JT_LEFT_CORNER || jDoneType == JT_RIGHT_CORNER) {
-        routeStartTurn(jDoneType == JT_LEFT_CORNER ? -1 : 1, false);  // only one way: no step used
+        const int8_t dir = jDoneType == JT_LEFT_CORNER ? -1 : 1;
+        if (!(ruleFlags & RULE_ROUTE)) {
+          // Junction rule: a corner has only one way, so it is not a junction.
+          // PID / sharp-turn recovery take it, exactly like with the rule off,
+          // searching toward the corner's side (no forward drive + spin).
+          lastSeenSide = (float)dir;
+          if (ruleFlags & RULE_SHARP_TURN) lastEdge = dir;
+          deadEndArmed = false;          // the line ending here is the corner, not a dead end
+          deadEndChecking = false;
+          robotEvent(dir < 0 ? EV_LEFT_TURN : EV_RIGHT_TURN);
+          routeBackToFollow();
+          return false;
+        }
+        routeStartTurn(dir, false);     // route: only one way, no step used
         return true;
       }
       if (jDoneType != JT_NONE) {       // branch, T, cross or box
@@ -1967,6 +2183,12 @@ void robotEvent(uint8_t ev) {
     case EV_INVERTED_ON:
     case EV_INVERTED_OFF: if (counters.inversions < 255) counters.inversions++; break;
   }
+  // IR count rule (route OFF): the chosen IR counter reached the set number.
+  const uint8_t ircSide = params[P_IRC_SIDE];
+  if (robotOn && ircSide != 0 && !(ruleFlags & RULE_ROUTE) &&
+      ((ev == EV_IR_LEFT && ircSide == 1 && counters.irLeft == params[P_IRC_COUNT]) ||
+       (ev == EV_IR_RIGHT && ircSide == 2 && counters.irRight == params[P_IRC_COUNT])))
+    ircPending = true;
   // ---- Future conditions go here, for example: ----
   // if (ev == EV_GAP && counters.gaps == 2) { /* do something at the 2nd gap */ }
   // if (ev == EV_IR_LEFT && counters.irLeft == 3) { /* 3rd left IR detection */ }
@@ -1983,6 +2205,18 @@ void resetCounters() {
   sharpIrEdge = 0;
   irLeftRose = irRightRose = false;        // detections from while it was stopped
   cycleIrLeftRose = cycleIrRightRose = false;
+  ircPending = false;
+}
+
+// IR count rule: the turn starts like a route turn (turn delay forward, then
+// spin at the spin speed until the centre sensors find the line).
+void irCountRuleTurn() {
+  const uint8_t a = params[P_IRC_ACTION];
+  Serial.printf("IR count rule: %s detection %d -> %s\n", params[P_IRC_SIDE] == 1 ? "IR-L" : "IR-R",
+                params[P_IRC_COUNT], a == 1 ? "turn left" : a == 2 ? "turn right" : "U-turn");
+  resetJunction();
+  if (a == 3) routeStartTurn(1, true);
+  else routeStartTurn(a == 1 ? -1 : 1, false);
 }
 
 // 0 stopped, 1/2 sharp turn L/R, 3/4 IR turn L/R, 5/6 route turn L/R,
@@ -2482,6 +2716,11 @@ void loop() {
 
   updateInversion(calibrated);
   updateLineEvents(calibrated, total);
+  // IR count rule: turn as soon as nothing else is turning (a spin in progress finishes first).
+  if (ircPending && pivotDir == 0 && (routeState == RS_FOLLOW || routeState == RS_JUNCTION)) {
+    ircPending = false;
+    if (!(ruleFlags & RULE_ROUTE)) irCountRuleTurn();
+  }
 
   if ((ruleFlags & RULE_ROUTE) || junctionRuleOn()) {
     if (routeStep(calibrated, total)) return;   // route engine / junction rule drives

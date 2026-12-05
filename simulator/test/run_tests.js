@@ -50,6 +50,8 @@ const ino = fs.readFileSync(path.join(root, '..', 'ESP32S3_LFR_BT_NVS_LineForge_
   check('junction rule in the firmware (setting 28, route OFF)',
     /bool junctionRuleOn\(\)/.test(ino) && /else junctionRuleTurn\(jDoneType, jDoneStraight\);/.test(ino) &&
     /if \(\(ruleFlags & RULE_ROUTE\) \|\| junctionRuleOn\(\)\) \{/.test(ino));
+  check('junction rule: corners handed to PID / sharp turn in the firmware',
+    /if \(!\(ruleFlags & RULE_ROUTE\)\) \{[\s\S]{0,400}lastSeenSide = \(float\)dir;[\s\S]{0,200}lastEdge = dir;[\s\S]{0,300}routeBackToFollow\(\);\s*return false;/.test(ino));
   check('route wait steps and extra LEDs removed from the firmware',
     !/ACT_WAIT_BLUE|ACT_WAIT_GREEN|RS_WAIT|waterLed|rescueLed/.test(ino));
   check('side IR flipped for a white line (updateIR)',
@@ -156,6 +158,47 @@ const P = F.P;
     'x ' + Math.round(routeWins.x) + ' | ' + routeWins.events.filter(e => /Route|rule/.test(e)).join(' | '));
   const off = rule(0);
   check('junction rule Off: no rule used (unchanged behaviour)', !off.events.some(e => /Junction rule/.test(e)));
+  check('junction rule: the 90 degree corner is taken by sharp-turn recovery (no forward drive + spin)',
+    right.events.includes('Junction: left corner') && right.events.includes('Sharp turn: pivoting left'),
+    right.events.filter(e => /corner|Sharp/.test(e)).join(' | '));
+  check('route ON: the corner is still turned by the route engine (unchanged)',
+    routeWins.events.includes('Junction: left corner') &&
+    !routeWins.events.slice(0, routeWins.events.indexOf('Junction: left corner') + 2).some(e => /Sharp turn: pivoting/.test(e)));
+}
+{
+  // IR count rule. Test piece from the start: IR detection 1 = the cross, 2 = the T at the top.
+  const irc = (side, count, action) => run('test', st => {
+    st.params[P.DEAD_END_CONFIRM] = 50;
+    st.params[P.IRC_SIDE] = side; st.params[P.IRC_COUNT] = count; st.params[P.IRC_ACTION] = action;
+  }, 20);
+  const r = irc(2, 2, 2), l = irc(1, 2, 1), u = irc(2, 2, 3), off = irc(0, 2, 1);
+  check('IR count rule: IR-R detection 2 -> turns right at the T (not at the cross)',
+    r.events.includes('IR count rule: IR-R detection 2 -> turn right') && r.x > 2500 && r.y < 450 &&
+    r.events.filter(e => /IR count rule/.test(e)).length === 1, 'x ' + Math.round(r.x) + ' y ' + Math.round(r.y));
+  check('IR count rule: IR-L detection 2 -> turns left at the T',
+    l.events.includes('IR count rule: IR-L detection 2 -> turn left') && l.x < 2300 && l.y < 450,
+    'x ' + Math.round(l.x) + ' y ' + Math.round(l.y));
+  check('IR count rule: U-turn at the T goes back down', u.events.some(e => /-> U-turn$/.test(e)) && u.y > 500,
+    'y ' + Math.round(u.y));
+  check('IR count rule Off: never used', !off.events.some(e => /IR count rule/.test(e)));
+  const routeOn = run('test', st => {
+    st.params[P.DEAD_END_CONFIRM] = 50; st.route = true;
+    st.params[P.IRC_SIDE] = 2; st.params[P.IRC_COUNT] = 1; st.params[P.IRC_ACTION] = 2;
+  }, 8);
+  check('IR count rule is not used while Competition route is ON', !routeOn.events.some(e => /IR count rule/.test(e)));
+}
+{
+  // Bottom-right 90 degree corner, 40/48: overshoot with the junction rule on stays close to rule Off.
+  const corner = pref => {
+    const w = run('test', st => { st.base = 40; st.max = 48; st.params[P.JUNCTION_PREFER] = pref; },
+      0.01, { x: 1700, y: 1300, h: 0 });
+    let maxX = 0;
+    for (let i = 0; i < 4000 && w.fw.robotOn && w.y > 1000; i++) { w.step(); maxX = Math.max(maxX, w.x + 70 * Math.cos(w.h)); }
+    return { over: Math.round(maxX - 2415), done: w.y <= 1000 };
+  };
+  const off = corner(0), on = corner(2);
+  check('corner at 40/48: rule Right overshoots at most 45 mm (was 80 mm) and completes the turn',
+    on.done && off.done && on.over <= 45, 'rule Off ' + off.over + ' mm, rule Right ' + on.over + ' mm');
 }
 {
   // Soft start: no kick; speed rises 0 -> base in 0.5 s; PID steers from the
