@@ -30,7 +30,7 @@ The phone talks to the ESP32-S3's **built-in Bluetooth Low Energy** using the No
 ## Build and install
 
 **App (APK).** GitHub Actions (`.github/workflows/build-apk.yml`) runs the protocol test, builds the APK and publishes it with the firmware as a GitHub Release:
-- A push to `main` creates a preview Release `build-N`, where N is the next number.
+- A push to `main` that changes the app (`app/`, `tests/`, the Gradle files or this workflow) creates a preview Release `build-N`, where N is the next number. A push that only changes the firmware, the simulator or the docs builds nothing: flash the new `.ino` from the Arduino IDE (the app doesn't need reinstalling). The workflow can also be started by hand (Actions → Run workflow).
 - A tag like `v1.2.0` creates a versioned Release.
 
 Download the APK from **Releases**. The workflow builds debug-signed APKs, so Android may refuse to update over an older install. If so, uninstall the old app first; the robot's saved settings are not affected.
@@ -69,7 +69,7 @@ The stop acts on the first contact; button bounce is filtered, so one press is a
 | Side IR left / right (digital, HIGH = black) | 14 / 4 |
 | RGB status LED | 48 (use 38 on DevKitC-1 v1.1) |
 | BOOT button | 0 |
-| OLED SSD1306 128×64 I²C (optional, shows "Team: Letsse" with a slow animation, mounted rotated 180°): SCL, SDA | 1, 2 |
+| OLED SSD1306 128×64 I²C (optional, shows "Team: Letsse" with a slow animation, plus base/max speed and Kp/Kd at the bottom right, mounted rotated 180°): SCL, SDA | 1, 2 |
 
 **Mirrored mounting (handled in software).** On this robot the QTR array is mounted mirrored and the motor channels are swapped. The settings `P_SENSOR_FLIP` and `P_MOTOR_SWAP` (both on by default) correct this, so in the app **S1 = the robot's left** and "left motor" = the left wheel.
 

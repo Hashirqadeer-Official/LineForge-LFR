@@ -4,6 +4,16 @@ on:
   push:
     branches: [main, master]
     tags: ['v*']
+    # A new APK / preview Release only when the app (or its build or tests) changed.
+    # Pushes that only change the firmware (.ino), simulator or docs build nothing.
+    # GitHub ignores this filter for tag pushes, so v* tags always build.
+    paths:
+      - 'app/**'
+      - 'tests/**'
+      - 'build.gradle'
+      - 'settings.gradle'
+      - 'gradle.properties'
+      - '.github/workflows/build-apk.yml'
   workflow_dispatch:
 
 # Required for creating tags/releases with the built-in GITHUB_TOKEN.

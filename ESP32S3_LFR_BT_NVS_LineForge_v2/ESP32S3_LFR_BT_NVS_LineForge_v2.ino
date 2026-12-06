@@ -1669,7 +1669,8 @@ void checkBootButton() {
 }
 
 // ---------------- OLED: team name + animation ----------------
-// "Team:" small at the top left, "Letsse" large in the middle, and a slow
+// "Team:" small at the top left, "Letsse" large in the middle, base/max speed
+// and Kp/Kd small at the bottom right, and a slow
 // background animation that never repeats: every 10-20 s a random effect
 // (twinkling stars, snow, waves, orbiting dots, bubbles) starts with random
 // speed, size and direction. The text is never covered by the animation.
@@ -1715,11 +1716,22 @@ static const uint8_t *oledGlyph(char ch) {   // 5x7 font, only the letters we ne
   static const uint8_t A[5] = {0x20, 0x54, 0x54, 0x54, 0x78};
   static const uint8_t M[5] = {0x7C, 0x04, 0x18, 0x04, 0x78};
   static const uint8_t COLON[5] = {0x00, 0x36, 0x36, 0x00, 0x00};
+  static const uint8_t DIGITS[10][5] = {
+    {0x3E, 0x51, 0x49, 0x45, 0x3E}, {0x00, 0x42, 0x7F, 0x40, 0x00}, {0x42, 0x61, 0x51, 0x49, 0x46},
+    {0x21, 0x41, 0x45, 0x4B, 0x31}, {0x18, 0x14, 0x12, 0x7F, 0x10}, {0x27, 0x45, 0x45, 0x45, 0x39},
+    {0x3C, 0x4A, 0x49, 0x49, 0x30}, {0x01, 0x71, 0x09, 0x05, 0x03}, {0x36, 0x49, 0x49, 0x49, 0x36},
+    {0x06, 0x49, 0x49, 0x29, 0x1E}};
+  static const uint8_t SLASH[5] = {0x20, 0x10, 0x08, 0x04, 0x02};
+  static const uint8_t DOT[5] = {0x00, 0x60, 0x60, 0x00, 0x00};
+  static const uint8_t BIG_P[5] = {0x7F, 0x09, 0x09, 0x09, 0x06};
+  static const uint8_t BIG_D[5] = {0x7F, 0x41, 0x41, 0x22, 0x1C};
+  if (ch >= '0' && ch <= '9') return DIGITS[ch - '0'];
   switch (ch) {
     case 'L': return L; case 'e': return E; case 't': return T; case 's': return S;
     case 'T': return BIG_T; case 'a': return A; case 'm': return M; case ':': return COLON;
+    case '/': return SLASH; case '.': return DOT; case 'P': return BIG_P; case 'D': return BIG_D;
   }
-  return nullptr;
+  return nullptr;                          // unknown character (e.g. space): left blank
 }
 
 static void oledText(int x, int y, const char *s, int scale) {
@@ -1731,6 +1743,30 @@ static void oledText(int x, int y, const char *s, int scale) {
         if (g[cx] >> cy & 1)
           for (int i = 0; i < scale; i++)
             for (int j = 0; j < scale; j++) oledPx(x + cx * scale + i, y + cy * scale + j);
+  }
+}
+
+// Tiny 3x5 font (4 px per character) for the speed / PID line.
+static const uint8_t *oledTinyGlyph(char ch) {
+  static const uint8_t DIGITS[10][3] = {
+    {0x1F, 0x11, 0x1F}, {0x12, 0x1F, 0x10}, {0x1D, 0x15, 0x17}, {0x15, 0x15, 0x1F}, {0x07, 0x04, 0x1F},
+    {0x17, 0x15, 0x1D}, {0x1F, 0x15, 0x1D}, {0x01, 0x01, 0x1F}, {0x1F, 0x15, 0x1F}, {0x17, 0x15, 0x1F}};
+  static const uint8_t SLASH[3] = {0x18, 0x04, 0x03};
+  static const uint8_t DOT[3] = {0x00, 0x10, 0x00};
+  static const uint8_t BIG_P[3] = {0x1F, 0x05, 0x07};
+  static const uint8_t BIG_D[3] = {0x1F, 0x11, 0x0E};
+  if (ch >= '0' && ch <= '9') return DIGITS[ch - '0'];
+  switch (ch) { case '/': return SLASH; case '.': return DOT; case 'P': return BIG_P; case 'D': return BIG_D; }
+  return nullptr;                          // space: left blank
+}
+
+static void oledTinyText(int x, int y, const char *s) {
+  for (; *s; s++, x += 4) {
+    const uint8_t *g = oledTinyGlyph(*s);
+    if (!g) continue;
+    for (int cx = 0; cx < 3; cx++)
+      for (int cy = 0; cy < 5; cy++)
+        if (g[cx] >> cy & 1) oledPx(x + cx, y + cy);
   }
 }
 
@@ -1824,8 +1860,16 @@ static void oledFrame() {
   // On yellow/blue two-colour modules the top 16 rows (with "Team:") are yellow.
   oledClearBox(0, 0, 33, 10);
   oledText(2, 2, "Team:", 1);
-  oledClearBox(8, 24, 119, 50);
-  oledText(11, 27, "Letsse", 3);
+  oledClearBox(8, 17, 119, 43);
+  oledText(11, 20, "Letsse", 3);
+  // Bottom right, tiny font: base/max speed %, then Kp and Kd
+  // (live values, also after a change from the app), e.g. "30/35 P35 D1".
+  char info[28];
+  snprintf(info, sizeof(info), "%d/%d P%g D%g", baseSpeed, maxSpeed, (double)Kp, (double)Kd);
+  const int w = (int)strlen(info) * 4 - 1;
+  const int x = max(0, 126 - w);
+  oledClearBox(x - 2, 56, 127, 63);
+  oledTinyText(x, 58, info);
   oledSend();
 }
 
