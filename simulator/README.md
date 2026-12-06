@@ -43,6 +43,12 @@ Settings use the app's names, units and IDs, so a value that works here can be t
   - Line colour: **Black line**; When the line ends: **Stop** (it stops in the box; the time is shown as LAP)
   - 40/48 and faster: no extra rule needed (sharp-turn recovery takes the V)
   - Slower (20/25, 30/35): IR count rule **IR left, 2, Turn left** with turn delay **300 ms**, otherwise it stops at the V
+- **RoboCust 2026 Robo Race (24 × 16 ft):** the track from the RoboCust 2026 v2 rule book (Figure 5), measured from the picture in the PDF (about ±10 mm). Black line on white, 7315 × 4877 mm. Two robots race at once, each in its own mirror-image lane. The simulator robot starts at the **left START**, heading west, and runs to the **FINISH** bar in the middle at the bottom (LAP = time to the finish). Set Line colour = **Black line**. In the simulator (Kp 60, Kd 1): 30/35 takes about 111 s, 40/48 about 78 s, 60/70 about 50 s and 80/90 (Kp 90, Kd 2) about 37 s, all with no off-track. 20/25 is too slow to finish within 150 s.
+- **Floor track (from photo):** traced from a photo of the black-tape track on the tiled floor, which was taken at an angle. The perspective was corrected with an estimated camera model. The scale assumes 22 mm tape, which gives about 1.82 × 3.66 m (a 6 × 12 ft arena), so sizes are about ±5 %. **Guessed (hidden by glare in the photo):** how the line joins the two small loops at the far end. One open run from START (S, top of the long left line) to FINISH (F). Set-up:
+  - Line colour: **Black line**; When the line ends: **Stop**
+  - 30/35 (Kp 45): full run, about 68 s in the simulator
+  - 40/48 to 60/70: reaches the far loops (27–41 s) but can keep circling the small round loop. Use the route or the IR count rule to leave it.
+  - 70/80: goes off track at the sharp zig-zag
 - **Capital Youth Expo 2026 sample map:** rebuilt from the organisers' picture. The positions are estimates (about ±30 mm), the gap is about 60 mm, and it's a white 30 mm line on black. Clockwise route: **Straight** at the cross, **Left** at the T.
 - **Test piece:** a cross, a gap, a 90° corner and a T.
 - **Practice oval:** for PID and speed tuning.

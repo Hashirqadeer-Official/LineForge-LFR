@@ -211,6 +211,33 @@ const P = F.P;
     slowIrc.laps.length === 1 && slowIrc.x > 1250, 'laps ' + slowIrc.laps.length + ' x ' + Math.round(slowIrc.x));
 }
 {
+  // RoboCust 2026 Robo Race track (rule book): left START -> FINISH bar in the middle.
+  const t = T.builtIn.find(b => b.id === 'robocust').make();
+  check('RoboCust track: 24 x 16 ft, start pose on the line',
+    t.width === 7315 && t.height === 4877 && t.lineDist(t.start.x, t.start.y) === 0);
+  const w = run('robocust', st => {
+    st.base = 60; st.max = 70; st.kp = { v: 60, d: 0 };
+    st.params[P.INVERT_MODE] = 0; st.params[P.DEAD_END_ACTION] = 1; st.params[P.DEAD_END_CONFIRM] = 30;
+  }, 51);
+  check('RoboCust track, 60/70 Kp 60: reaches the FINISH (about 50 s), no off-track',
+    w.laps.length === 1 && w.offTrack === 0, 'laps ' + w.laps.length + ' off ' + w.offTrack);
+}
+{
+  // Floor track (traced from an angled photo): black line, open run START (S) -> FINISH (F).
+  const floor = (base, max, kp, secs) => run('floor', st => {
+    st.base = base; st.max = max; st.kp = { v: kp, d: 0 };
+    st.params[P.INVERT_MODE] = 0; st.params[P.DEAD_END_ACTION] = 1; st.params[P.DEAD_END_CONFIRM] = 30;
+  }, secs);
+  const t = T.builtIn.find(b => b.id === 'floor').make();
+  check('floor track: start pose is on the line', t.lineDist(t.start.x, t.start.y) === 0);
+  const fast = floor(40, 48, 60, 45);
+  check('floor track, 40/48 Kp 60: reaches the far loops in 45 s, no off-track',
+    fast.offTrack === 0 && fast.y < 1000 && fast.x > 1300, 'at ' + Math.round(fast.x) + ',' + Math.round(fast.y) + ' off ' + fast.offTrack);
+  const slow = floor(30, 35, 45, 80);
+  check('floor track, 30/35 Kp 45: full run START -> FINISH, no off-track',
+    slow.laps.length === 1 && slow.offTrack === 0, 'laps ' + slow.laps.length + ' off ' + slow.offTrack);
+}
+{
   // Bottom-right 90 degree corner, 40/48: overshoot with the junction rule on stays close to rule Off.
   const corner = pref => {
     const w = run('test', st => { st.base = 40; st.max = 48; st.params[P.JUNCTION_PREFER] = pref; },
